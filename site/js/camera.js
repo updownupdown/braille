@@ -5,6 +5,7 @@ import { readBraille } from './readbraille.js';
 import { $, esc, icon } from './core.js';
 
 const WORK = 26; // pixels between dots that the reader works at
+const DEEP = 34; // … and when reading closely
 const HINTS = {
   light: 'Light the page from the side or the top',
   closer: 'Move closer',
@@ -13,6 +14,8 @@ const HINTS = {
   line: 'Fit one line of braille in the band',
   unclear: 'Hard to read: light the page from the side or top and hold the phone flat',
   look: 'Looking for braille…',
+  hold: 'Hold still…',
+  held: 'Held still. Resume for the next line',
 };
 
 let active = null; // the open camera view's close function
@@ -34,7 +37,11 @@ export function openCamera({ onDone }) {
       <div class="cam-top">
         <button type="button" class="icon-btn cam-close" aria-label="Close camera">${icon('close', 20)}</button>
         <p class="cam-hint" role="status"></p>
-        <button type="button" class="btn small-btn cam-pause" aria-pressed="false">Pause</button>
+        <span class="cam-acts">
+          <button type="button" class="btn small-btn cam-torch" aria-pressed="false" hidden>Light</button>
+          <button type="button" class="btn small-btn cam-deep">Read closely</button>
+          <button type="button" class="btn small-btn cam-pause" aria-pressed="false">Pause</button>
+        </span>
       </div>
     </div>
     <div class="cam-sheet">
@@ -46,6 +53,7 @@ export function openCamera({ onDone }) {
   document.body.classList.add('cam-open');
   const video = $('.cam-video', root), marks = $('.cam-marks', root), band = $('.cam-band', root), wordsEl = $('.cam-words', root);
   const hintEl = $('.cam-hint', root), nowEl = $('.cam-now-t', root), addBtn = $('.cam-add', root), doneBtn = $('.cam-done', root), pauseBtn = $('.cam-pause', root);
+  const deepBtn = $('.cam-deep', root), torchBtn = $('.cam-torch', root);
   const work = document.createElement('canvas');
   const wctx = work.getContext('2d', { willReadFrequently: true });
   const kept = [];
@@ -74,11 +82,18 @@ export function openCamera({ onDone }) {
   active = close;
   $('.cam-close', root).onclick = close;
   $('.cam-close', root).focus();
-  pauseBtn.onclick = () => {
-    paused = !paused;
+  const setPaused = (p) => {
+    paused = p;
     pauseBtn.textContent = paused ? 'Resume' : 'Pause'; pauseBtn.setAttribute('aria-pressed', paused);
     clearTimeout(timer);
-    if (paused) video.pause(); else { video.play().catch(() => {}); tick(); }
+    if (paused) video.pause(); else { deepBtn.disabled = false; setHint(null); video.play().catch(() => {}); tick(); }
+  };
+  pauseBtn.onclick = () => setPaused(!paused);
+  deepBtn.onclick = () => readClosely();
+  torchBtn.onclick = () => {
+    const on = torchBtn.getAttribute('aria-pressed') !== 'true', track = stream && stream.getVideoTracks()[0];
+    if (!track) return;
+    track.applyConstraints({ advanced: [{ torch: on }] }).then(() => torchBtn.setAttribute('aria-pressed', on)).catch(() => {});
   };
   addBtn.onclick = () => {
     if (!shown) return;
@@ -125,11 +140,7 @@ export function openCamera({ onDone }) {
     // Try a few dot sizes until one fits, then follow it.
     if (!dpSrc || misses > 6) { const guesses = [6, 4.5, 8]; dpSrc = L.sh / guesses[Math.floor(misses / 7) % 3]; if (misses > 20) misses = 0; }
     const k = Math.min(1, WORK / dpSrc);
-    const cw = Math.max(16, Math.round(L.sw * k)), ch = Math.max(16, Math.round(L.sh * k));
-    work.width = cw; work.height = ch;
-    wctx.drawImage(video, L.sx, L.sy, L.sw, L.sh, 0, 0, cw, ch);
-    const px = wctx.getImageData(0, 0, cw, ch).data, grey = new Float32Array(cw * ch);
-    for (let i = 0, j = 0; j < grey.length; i += 4, j++) grey[j] = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    const { grey, cw, ch } = grab(L, k);
     const r = await read(grey, cw, ch, { dp: dpSrc * k, light, work: WORK });
     if (closed || paused) return;
     const now = performance.now();
@@ -137,7 +148,7 @@ export function openCamera({ onDone }) {
       misses = 0; lastOk = now;
       dpSrc = 0.7 * dpSrc + 0.3 * (r.dp / k);
       // Which side is the front settles over a few frames (it only changes if the light moves).
-      const margin = Math.min(10, Math.abs((r.sides[0].reading?.per ?? -30) - (r.sides[1].reading?.per ?? -30))) + 0.5;
+      const margin = Math.min(10, r.margin) + 0.5;
       lightVote.x = lightVote.x * 0.85 + Math.cos(r.light) * margin; lightVote.y = lightVote.y * 0.85 + Math.sin(r.light) * margin;
       light = Math.hypot(lightVote.x, lightVote.y) > 20 ? Math.atan2(lightVote.y, lightVote.x) : null;
       // Into the band's own pixels, then combined with the frames before.
@@ -154,6 +165,52 @@ export function openCamera({ onDone }) {
       note(-30);
       setHint(unclear() && r.hint !== 'line' ? 'unclear' : r.hint || 'look');
     }
+  }
+  // The band's part of the current video frame, greyscale, at k video pixels per pixel. Kept only in memory.
+  function grab(L, k) {
+    const cw = Math.max(16, Math.round(L.sw * k)), ch = Math.max(16, Math.round(L.sh * k));
+    work.width = cw; work.height = ch;
+    wctx.drawImage(video, L.sx, L.sy, L.sw, L.sh, 0, 0, cw, ch);
+    const px = wctx.getImageData(0, 0, cw, ch).data, grey = new Float32Array(cw * ch);
+    for (let i = 0, j = 0; j < grey.length; i += 4, j++) grey[j] = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    return { grey, cw, ch };
+  }
+  // Read closely: about a second of frames, each read more thoroughly and at more detail, the front side
+  // agreed across all of them, the dots voted on, and the result held on a still picture.
+  async function readClosely() {
+    if (closed) return;
+    clearTimeout(timer); paused = true; deepBtn.disabled = true;
+    pauseBtn.textContent = 'Resume'; pauseBtn.setAttribute('aria-pressed', 'true');
+    setHint('hold');
+    const reads = [];
+    for (let i = 0; i < 8 && !closed; i++) {
+      const L = layout(); if (!L) break;
+      const dp = dpSrc || L.sh / 6, k = Math.min(1, DEEP / dp);
+      const { grey, cw, ch } = grab(L, k);
+      const r = await read(grey, cw, ch, { dp: dp * k, light, work: DEEP, warps: [0, -0.05, 0.05, -0.1, 0.1, -0.16, 0.16] });
+      if (r.ok) { reads.push({ r, k, L }); dpSrc = 0.7 * dp + 0.3 * (r.dp / k); }
+      await new Promise((res) => setTimeout(res, 40));
+    }
+    if (closed || pauseBtn.getAttribute('aria-pressed') !== 'true') return;
+    video.pause();
+    if (!reads.length) { clear(); setHint('unclear'); return; }
+    // The front side most frames agree on, by how sure each was.
+    let vote = 0;
+    for (const { r } of reads) vote += Math.cos(r.light - reads[0].r.light) > 0 ? r.margin + 0.5 : -(r.margin + 0.5);
+    const lead = vote >= 0 ? reads[0].r.light : reads[0].r.light + Math.PI;
+    const deep = new LineTracker({ keep: 1 });
+    let last = null;
+    for (const x of reads) {
+      if (Math.cos(x.r.light - lead) < 0) continue; // read with the other side as the front: leave it out
+      const g = x.r.geometry;
+      deep.add(g.cells.map((c) => ({ x: c.x / x.k, bits: c.bits })), g.C / x.k, g.rowsY[1] / x.k, x.L.sw);
+      last = x;
+    }
+    light = lead; lightVote.x = Math.cos(lead) * 30; lightVote.y = Math.sin(lead) * 30;
+    const fused = deep.result();
+    if (!last || !fused.slots.length) { clear(); setHint('unclear'); return; }
+    draw(last.L, last.r.geometry, last.k, fused);
+    setHint('held');
   }
   function clear() {
     const c = marks.getContext('2d'); c.clearRect(0, 0, marks.width, marks.height);
@@ -210,6 +267,7 @@ export function openCamera({ onDone }) {
       stream = s; video.srcObject = s;
       const track = s.getVideoTracks()[0], caps = track.getCapabilities ? track.getCapabilities() : {};
       if (caps.focusMode && caps.focusMode.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+      if (caps.torch) torchBtn.hidden = false;
       video.play().catch(() => {});
       setHint('look');
       video.addEventListener('loadeddata', () => tick(), { once: true });

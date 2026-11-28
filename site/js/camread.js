@@ -70,11 +70,16 @@ function dipole(B, w, h, th, r, step = 1) {
   }
   return { r: out, w: ow, h: oh };
 }
+// The q-quantile of |arr| (every stride-th value), from a 2048-bin histogram: no sorting.
 function quantile(arr, q, stride = 1) {
-  const s = [];
-  for (let i = 0; i < arr.length; i += stride) s.push(Math.abs(arr[i]));
-  s.sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor(q * s.length))] || 0;
+  let mx = 0, n = 0;
+  for (let i = 0; i < arr.length; i += stride) { const v = Math.abs(arr[i]); if (v > mx) mx = v; n++; }
+  if (!mx || !n) return 0;
+  const NB = 2048, hist = new Uint32Array(NB), k = (NB - 1) / mx;
+  for (let i = 0; i < arr.length; i += stride) hist[(Math.abs(arr[i]) * k) | 0]++;
+  const want = Math.min(n - 1, Math.floor(q * n));
+  for (let b = 0, c = 0; b < NB; b++) { c += hist[b]; if (c > want) return (b + 0.5) / k; }
+  return mx;
 }
 // Points where |r| is above thr and the largest within `rad` pixels across and down.
 function peaks(r, w, h, thr, rad) {
@@ -132,31 +137,37 @@ function linesOf(rows, dp) {
   return out;
 }
 // Cell pitch C and the left edge x0 that put the most dots in a cell's left or right column.
-function fitCols(xs, dp) {
-  let best = { s: -Infinity, C: 2.45 * dp, x0: 0 };
-  const tol = dp * 0.25;
-  for (let C = 2.2 * dp; C < 2.75 * dp; C += dp / 40) {
-    for (let x0 = 0; x0 < C; x0 += dp / 16) {
-      let s = 0;
-      for (const x of xs) {
-        const off = x - x0 - Math.floor((x - x0) / C) * C;
-        if (Math.min(Math.abs(off), Math.abs(off - dp), Math.abs(off - C)) < tol) s++;
-      }
-      s -= 0.02 * Math.abs(C - 2.45 * dp) / (dp / 40);
-      if (s > best.s) best = { s, C, x0 };
+function fitCols(xs, dp, G = {}) {
+  // Across the line the dots can be further apart than down it (a phone leaning back squashes the rows),
+  // so the cell pitch is searched over a wide range, with the dot spacing in a cell a fixed share of it.
+  // For each pitch, the dots' positions within a cell go into a ring of small bins; a window sum over the
+  // ring then scores every left edge at once.
+  const lo = G.clo ?? 2.2, hi = G.chi ?? 3.4, q = 2.45, step = dp / 16;
+  let best = { s: -Infinity, C: 2.45 * dp, x0: 0, dx: dp / 1 };
+  for (let C = lo * dp; C < hi * dp; C += dp / 40) {
+    const nb = Math.max(8, Math.round(C / step)), bw = C / nb, ring = new Float32Array(nb);
+    for (const x of xs) ring[Math.floor((((x % C) + C) % C) / bw) % nb]++;
+    const pre = new Float32Array(2 * nb + 1);
+    for (let i = 0; i < 2 * nb; i++) pre[i + 1] = pre[i] + ring[i % nb];
+    const tol = Math.max(dp * 0.22, C * 0.09), tw = Math.max(0, Math.round(tol / bw - 0.5)), dx = C / q, db = Math.round(dx / bw);
+    const win = (c) => { const a = ((c - tw) % nb + nb) % nb; return pre[a + 2 * tw + 1] - pre[a]; };
+    const pen = (G.cpen ?? 0.02) * Math.abs(C - 2.45 * dp) / (dp / 40);
+    for (let b = 0; b < nb; b++) {
+      const s = win(b) + win(b + db) - pen;
+      if (s > best.s) best = { s, C, x0: (b + 0.5) * bw, dx };
     }
   }
   return best;
 }
 // The cells of one line of dots (rotated coordinates), from the first dot's cell to the last.
-function readCells(Q, rows, dp, C, x0) {
+function readCells(Q, rows, dp, C, x0, dx = dp) {
   const bits = new Map(), used = [];
   for (const p of Q) {
     let ri = 0; for (let i = 1; i < 3; i++) if (Math.abs(p.y - rows[i]) < Math.abs(p.y - rows[ri])) ri = i;
     if (Math.abs(p.y - rows[ri]) > dp * 0.35) continue;
     const k = Math.floor((p.x - x0 + dp * 0.3) / C), off = p.x - x0 - k * C;
     let ci;
-    if (Math.abs(off) < dp * 0.35) ci = 0; else if (Math.abs(off - dp) < dp * 0.4) ci = 1; else continue;
+    if (Math.abs(off) < dx * 0.35) ci = 0; else if (Math.abs(off - dx) < dx * 0.4) ci = 1; else continue;
     bits.set(k, (bits.get(k) || 0) | (1 << (ri + 3 * ci)));
     used.push({ ...p, k, ri, ci });
   }
@@ -168,35 +179,84 @@ function readCells(Q, rows, dp, C, x0) {
 const uni = (cells) => cells.map((c) => String.fromCharCode(0x2800 + c.bits)).join('');
 
 // One side's dots → the braille line nearest the band's middle.
-function lineOf(P, dp, yMid, W = Infinity) {
+function lineOf(P, dp, yMid, W = Infinity, at = null, G = {}, all = false) {
   if (P.length < 4) return null;
   const a = fitAngle(P, dp), Q = P.map((p) => ({ ...rot(p, a), src: p }));
   const rows = rowsOf(Q.map((q) => q.y), dp);
   const mid = rot({ x: 0, y: yMid }, a).y; // close enough for small tilts
   let lines = linesOf(rows, dp);
   if (!lines.length) return null;
+  const count = (l) => Q.filter((q) => l.some((y) => Math.abs(q.y - y) < dp * 0.35)).length;
+  if (all) {
+    // Every line in view (best supported first, not overlapping), for judging which side is the front.
+    const out = [], taken = [];
+    for (const l of lines.slice().sort((p, q) => count(q) - count(p))) {
+      if (taken.some((t) => Math.abs(t - l[1]) < 2.2 * dp)) continue;
+      taken.push(l[1]);
+      const r = readLineAt(Q, l, a, dp, W, at, G); if (r) out.push(r);
+    }
+    return out;
+  }
   // The line with the most dots, favouring the band's middle.
-  const weight = (l) => Q.filter((q) => l.some((y) => Math.abs(q.y - y) < dp * 0.35)).length * Math.exp(-(((l[1] - mid) / (1.5 * dp)) ** 2));
+  const weight = (l) => count(l) * Math.exp(-(((l[1] - mid) / (1.5 * dp)) ** 2));
   const L = lines.reduce((b, l) => (weight(l) > weight(b) ? l : b));
+  return readLineAt(Q, L, a, dp, W, at, G);
+}
+function readLineAt(Q, L, a, dp, W, at, G) {
   const dpl = (L[2] - L[0]) / 2;
   const sel = Q.filter((q) => q.y > L[0] - dpl * 0.45 && q.y < L[2] + dpl * 0.45);
   if (sel.length < 3) return null;
-  const { C, x0 } = fitCols(sel.map((q) => q.x), dpl);
-  let { cells, used } = readCells(sel, L, dpl, C, x0);
+  // Seen at a slant the cells get gradually wider or narrower along the line: allow for that with a gentle
+  // stretch u = x + b(x - m)² of the line's x, and keep the stretch that fits the cells best.
+  const xs0 = sel.map((q) => q.x), m = (Math.min(...xs0) + Math.max(...xs0)) / 2, span = Math.max(1, Math.max(...xs0) - Math.min(...xs0));
+  let fit = null;
+  for (const t of G.warps ?? [0, -0.06, 0.06, -0.12, 0.12]) {
+    const b = t / span, f = fitCols(xs0.map((x) => x + b * (x - m) ** 2), dpl, G);
+    if (!fit || f.s > fit.s + 0.5) fit = { ...f, b };
+  }
+  const { C, x0, dx, b } = fit;
+  const warp = (x) => x + b * (x - m) ** 2, unwarp = (u) => (b ? m + (-1 + Math.sqrt(Math.max(0, 1 - 4 * b * (m - u)))) / (2 * b) : u);
+  const selW = sel.map((q) => ({ ...q, x: warp(q.x) }));
+  let { cells, used } = readCells(selW, L, dpl, C, x0, dx);
+  if (at && G.grid !== 0 && used.length) {
+    // Read every dot position of the fitted grid from the match itself (dots the peak search missed or misplaced).
+    const vs = used.map((u) => Math.abs(u.src.v)).sort((a, b) => a - b), ref = vs[vs.length >> 1];
+    const T = ref * (G.gt ?? 0.6), j = dpl * (G.jit ?? 0.1);
+    const ks = cells.map((c) => c.k);
+    const k0 = Math.min(...ks), k1 = Math.max(...ks);
+    cells = [];
+    for (let k = k0; k <= k1; k++) {
+      let bits = 0;
+      for (let ci = 0; ci < 2; ci++) for (let ri = 0; ri < 3; ri++) {
+        const x = unwarp(x0 + k * C + ci * dx), y = L[ri];
+        let v = -Infinity;
+        for (const dx of [-j, 0, j]) for (const dy of [-j, 0, j]) { const p = unrot(x + dx, y + dy, a); v = Math.max(v, at(p.x, p.y)); }
+        if (v > T) bits |= 1 << (ri + 3 * ci);
+      }
+      cells.push({ k, bits });
+    }
+  }
   // A cell cut by the edge of the picture would be misread: leave it (and any blank cells beside it) out.
-  const left = (c) => x0 + c.k * C, inside = (c) => left(c) > 0.25 * dpl && left(c) + dpl < W - 0.25 * dpl;
+  const left = (c) => unwarp(x0 + c.k * C), inside = (c) => left(c) > 0.25 * dpl && left(c) + dpl < W - 0.25 * dpl;
   while (cells.length && (!inside(cells[0]) || !cells[0].bits)) cells.shift();
   while (cells.length && (!inside(cells[cells.length - 1]) || !cells[cells.length - 1].bits)) cells.pop();
   if (!cells.length) return null;
-  return { angle: a, rows: L, dp: dpl, C, x0, cells, used, n: sel.length };
+  return { angle: a, rows: L, dp: dpl, C, x0, dx, xAt: (k, ci = 0) => unwarp(x0 + k * C + ci * dx), cells, used, n: sel.length };
 }
 function bestReading(str) {
   const s = str.replace(/^⠀+|⠀+$/g, '');
   if (!s) return null;
   const r = readBraille(s)[0];
   if (!r) return null;
-  const words = s.split(/⠀+/).length;
-  return { ...r, cells: s, per: r.score / words };
+  const ws = s.split(/⠀+/), words = ws.length;
+  // How much of the line reads as real words: cells in words with a word reading count for, others against
+  // (words cut by the band's edges are left out when there are others).
+  let good = 0, all = 0;
+  ws.forEach((wd, i) => {
+    const n = [...wd].length * (i === 0 || i === ws.length - 1 ? 0.5 : 1), top = readBraille(wd)[0];
+    all += n; if (top && top.score >= 16) good += n;
+  });
+  return { ...r, cells: s, per: r.score / words, eng: all ? (2 * good - all) / all : -1 };
 }
 
 /**
@@ -205,8 +265,10 @@ function bestReading(str) {
  * from the guide band); light: angle in radians the light was last found to come from (optional, keeps the
  * front side steady between frames).
  * Returns { ok, hint, dp, light, contrast, front: {cells, text, reading, geometry}, dots } in picture pixels.
+ * G (for tests and tuning): gt / jit (grid reading threshold and search), warps, clo / chi / cpen (cell pitch
+ * search), ctx (judge the side by every line in view), retry, grid.
  */
-export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 0.1, nf = 0.35, tf = 0.35, work = 22, side = 0 } = {}) {
+export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 0.1, nf = 0.35, tf = 0.35, work = 22, side = 0, ...G } = {}) {
   const src = img instanceof Float32Array ? img : Float32Array.from(img);
   // Work at about 16 px between dots: big enough to see, small enough to be quick.
   const scale = Math.min(1, work / dp);
@@ -234,20 +296,42 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   const noise = quantile(f, 0.5, 7) + 1e-4;
   const contrast = best / noise;
   const found = peaks(R.r, W, H, best * tf, d * nf);
+  // The dots' own spacing: the commonest distance to the nearest dot of the same kind. When the guess was
+  // off by much, read again at the measured size.
+  if (!G.again && found.length >= 12) {
+    const nn = [];
+    for (const p of found) { let m = Infinity; for (const q of found) if (q !== p && q.v * p.v > 0) { const e = Math.hypot(p.x - q.x, p.y - q.y); if (e < m) m = e; } if (m > 0.55 * d && m < 1.7 * d) nn.push(m); }
+    if (nn.length >= 8) { nn.sort((a, b) => a - b); const est = nn[nn.length >> 1]; if (Math.abs(est / d - 1) > 0.12) return readLine(img, w, h, { dp: est / scale, light, rf, sf, nf, tf, work, side, ...G, again: 1 }); }
+  }
   const back = (p) => ({ x: p.x / scale, y: p.y / scale });
   const sides = [1, -1].map((sign) => {
-    const P = found.filter((p) => p.v * sign > 0).map((p) => ({ x: p.x, y: p.y, a: p.a }));
-    const line = lineOf(P, d, H / 2, W);
+    const P = found.filter((p) => p.v * sign > 0).map((p) => ({ x: p.x, y: p.y, a: p.a, v: p.v }));
+    const line = lineOf(P, d, H / 2, W, (x, y) => sign * sample(R.r, W, H, x, y), G);
     const reading = line ? bestReading(uni(line.cells)) : null;
-    return { sign, P, line, reading };
+    // How much of every line in view reads as words (cells weighted), unless G.ctx is false.
+    let ctx = null;
+    if (G.ctx ?? true) {
+      let num = 0, den = 0;
+      for (const l of lineOf(P, d, H / 2, W, (x, y) => sign * sample(R.r, W, H, x, y), { ...G, warps: [0] }, true) || []) {
+        const rd = bestReading(uni(l.cells)); if (!rd) continue; const n = l.cells.length; num += rd.eng * n; den += n;
+      }
+      ctx = den ? num / den : -1;
+    }
+    return { sign, P, line, reading, ctx };
   });
   // The front side: the one that reads as better English; with a known light direction, that side unless the other is far better.
   const known = light == null ? null : Math.cos(th - light) > 0 ? 1 : -1;
   // Light usually falls from beyond the top of the page (the reader and phone shade the near side): a small nudge.
   const fromTop = (s) => Math.sin(s.sign > 0 ? th : th + Math.PI);
-  const sc = (s) => (s.reading ? Math.max(-30, s.reading.per) : -30) + 3 * fromTop(s) + (known === s.sign ? 5 : 0);
+  // Mostly: how much of the line (and of the other lines in view) reads as real words.
+  const words = (s) => (s.reading ? 20 * s.reading.eng + 0.3 * Math.max(-10, Math.min(10, s.reading.per)) : -30);
+  const sc = (s) => 20 * (s.ctx ?? 0) + words(s) + 3 * fromTop(s) + (known === s.sign ? 5 : 0);
   const front = side ? sides.find((x) => x.sign === side) : sc(sides[0]) >= sc(sides[1]) ? sides[0] : sides[1];
   const lightOut = front.sign > 0 ? th : th + Math.PI;
+  // Nothing read at the guessed dot size: try a size smaller and a size larger before giving up.
+  if (!front.line && !G.again && G.retry !== 0) {
+    for (const f of [0.75, 1.33]) { const o = readLine(img, w, h, { dp: dp * f, light, rf, sf, nf, tf, work, side, ...G, again: 1 }); if (o.ok) return o; }
+  }
   const dots = found.map((p) => ({ ...back(p), front: p.v * front.sign > 0 }));
   let hint = null;
   if (!found.length || contrast < 6) hint = 'light';
@@ -255,13 +339,13 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   else if (front.line.dp / scale < 9) hint = 'closer';
   else if (front.line.dp * 2.6 > H * 0.95) hint = 'farther';
   else if (Math.abs(front.line.angle) > (6 * Math.PI) / 180) hint = 'level';
-  const out = { sides: sides.map((x) => ({ sign: x.sign, cells: x.line ? uni(x.line.cells) : '', reading: x.reading })), front: front.sign, ok: !!(front.line && front.reading), hint, contrast, light: lightOut, dots, dp: front.line ? front.line.dp / scale : dp };
+  const out = { margin: Math.abs(sc(sides[0]) - sc(sides[1])), sides: sides.map((x) => ({ sign: x.sign, cells: x.line ? uni(x.line.cells) : '', reading: x.reading })), front: front.sign, ok: !!(front.line && front.reading), hint, contrast, light: lightOut, dots, dp: front.line ? front.line.dp / scale : dp };
   if (front.line) {
     const L = front.line, s = 1 / scale;
     // Where each cell sits, for drawing: its top-left dot and the line's tilt.
     out.geometry = {
       angle: L.angle, dp: L.dp * s, C: L.C * s,
-      cells: L.cells.map((c) => { const p = unrot(L.x0 + c.k * L.C, L.rows[0], L.angle); return { x: p.x * s, y: p.y * s, bits: c.bits }; }),
+      cells: L.cells.map((c) => { const p = unrot(L.xAt(c.k), L.rows[0], L.angle); return { x: p.x * s, y: p.y * s, bits: c.bits }; }),
       rowsY: L.rows.map((y) => y * s),
     };
     out.cells = uni(L.cells);
