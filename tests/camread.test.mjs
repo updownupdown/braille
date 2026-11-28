@@ -62,3 +62,19 @@ test('combining frames: a dot misread in one frame is outvoted, a shifted view l
   const r2 = t.add(frame(0), C, 60, 200);
   assert.equal(r2.frames, 1);
 });
+
+// James's second round of phone photos: front and back lines nearly on top of each other, rows squashed by a
+// phone leaning back, dot size far from the band's guess.
+test('reads lines where the back side overlaps and the phone leans back', () => {
+  const near = (a, b) => { let d = 0; for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) d++; return d; };
+  for (const [file, want, cells] of [
+    ['line-alice-was.pgm', 'Alice was', '⠠⠁⠇⠊⠉⠑⠀⠴⠀⠆⠛⠔⠝⠬'],
+    ['line-oh-dear-2.pgm', 'to itself', '⠖⠭⠋⠂⠀⠦⠠⠕⠑⠀⠙⠑⠜⠖'],
+    ['line-to-itself.pgm', 'to itself', '⠁⠽⠀⠖⠭⠋⠂⠀⠦⠠⠕⠓'],
+  ]) {
+    const r = read(file, { work: 26 });
+    assert.ok(r.ok, file);
+    assert.ok(r.reading.text.includes(want), `${file}: ${r.reading.text}`);
+    assert.ok(near([...r.cells], [...cells]) <= 1, `${file}: ${r.cells}`);
+  }
+});

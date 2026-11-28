@@ -37,7 +37,17 @@ if (!/trouble/.test(text)) failures.push(`camera read "${text}", expected "the t
 const words = await page.$$eval('.cam-w', (els) => els.map((e) => e.textContent));
 if (!words.length) failures.push('no words drawn over the line');
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
+// Read closely: a second of frames, voted, held on a still picture; Resume goes back to live reading.
+await page.click('.cam-deep');
+let held = '';
+for (let i = 0; i < 40 && !/Held still/.test(held); i++) { await page.waitForTimeout(250); held = await page.textContent('.cam-hint'); }
+const close = await page.textContent('.cam-now-t');
+if (!/trouble/.test(close)) failures.push(`Read closely gave "${close}" (hint "${held}")`);
+if (await page.textContent('.cam-pause') !== 'Resume') failures.push('Read closely did not hold the picture');
+if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-close.png` });
+if (failures.length) { console.error(failures.join('\n'), errs); process.exit(1); }
 await page.click('.cam-add');
+await page.click('.cam-pause');
 await page.click('.cam-done');
 await page.waitForTimeout(300);
 if (await page.$('.cam')) failures.push('camera view still open after Use in Braille to text');
@@ -50,4 +60,4 @@ if (await page.$('.cam')) failures.push('Escape did not close the camera view');
 if (errs.length) failures.push(errs.join(' | '));
 await browser.close(); server.close();
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
-console.log('camera: read "' + text + '" and handed it to Braille to text');
+console.log('camera: read "' + text + '", read closely "' + close + '", and handed it to Braille to text');
