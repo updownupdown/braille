@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { LineTracker, readLine, wordsOf } from '../site/js/camread.js';
+import { LineTracker, PageMemory, readLine, wordsOf } from '../site/js/camread.js';
 
 // Binary greyscale PGM (P5) → { w, h, data }.
 function pgm(name) {
@@ -34,12 +34,12 @@ test('a known light direction keeps the front side', () => {
   assert.equal(again.cells, first.cells);
 });
 
-test('a blank page reads nothing and asks for light', () => {
+test('a blank page reads nothing and keeps looking', () => {
   const w = 600, h = 150, data = new Uint8ClampedArray(w * h);
   for (let i = 0; i < data.length; i++) data[i] = 200 + ((i * 7919) % 5);
   const out = readLine(data, w, h, { dp: h / 6 });
   assert.equal(out.ok, false);
-  assert.equal(out.hint, 'light');
+  assert.equal(out.hint, 'look');
 });
 
 test('words line up with the cells between blanks', () => {
@@ -77,4 +77,27 @@ test('reads lines where the back side overlaps and the phone leans back', () => 
     assert.ok(r.reading.text.includes(want), `${file}: ${r.reading.text}`);
     assert.ok(near([...r.cells], [...cells]) <= 1, `${file}: ${r.cells}`);
   }
+});
+
+// The camera pointed at a desk (James's screenshot): textures make dot-like spots, but too faint and too
+// irregular to count as braille.
+test('a scene without braille is not read', () => {
+  for (const file of ['scene-desk-1.pgm', 'scene-desk-2.pgm']) {
+    const r = read(file, { work: 22 });
+    assert.equal(r.ok, false, `${file}: ${r.reading?.text}`);
+  }
+});
+
+test('page memory: overlapping views of a line join up, a new line goes above or below', () => {
+  const m = new PageMemory();
+  m.add('⠁⠃⠉⠀⠙⠑⠋⠛');
+  m.add('⠙⠑⠋⠛⠀⠓⠊⠚'); // the same line, seen further right
+  m.add('⠙⠑⠋⠓⠀⠓⠊⠚'); // …again with one cell misread: outvoted
+  m.add('⠙⠑⠋⠛⠀⠓⠊⠚');
+  m.add('⠅⠇⠍⠝⠕⠏'); // the next line down
+  m.add('⠟⠗⠎⠞⠥⠧', { up: true }); // moved back up past it: goes above the line read last
+  assert.deepEqual(m.lines.map((_, i) => m.text(i)), ['⠁⠃⠉⠀⠙⠑⠋⠛⠀⠓⠊⠚', '⠟⠗⠎⠞⠥⠧', '⠅⠇⠍⠝⠕⠏']);
+  assert.equal(m.at, 1);
+  m.clear();
+  assert.equal(m.lines.length, 0);
 });
