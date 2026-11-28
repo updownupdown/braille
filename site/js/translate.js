@@ -7,6 +7,7 @@ import { chord } from './sixkey.js';
 
 import { $, bindRadios, cellHTML, dropdown, esc, icon, lineHTML, radios, setSub, setTitle, store, view, views } from './core.js';
 import { plateHTML } from './learn.js';
+import { closeCamera, openCamera } from './camera.js';
 // ---------- translate ----------
 // Direction pictograms: a print "A", an arrow, and a braille cell (or the reverse).
 export function dirIcon(dir) {
@@ -22,7 +23,7 @@ views.translate = (q) => {
   const initial = q.get('text') || store.get('trText', 'Welcome to Canada. The washroom is on floor 2.');
   setTitle('Translate');
   let dir = q.get('dir') === 'dots' ? 'dots' : q.get('text') ? 'text' : store.get('trDir', 'text');
-  setSub(`<div class="seg radios tr-dir" role="radiogroup" aria-label="Direction" data-seg="trDir">${[['text', 't2b', 'Text to braille'], ['dots', 'b2t', 'Braille to text']].map(([v, ic, l]) => `<button type="button" role="radio" aria-checked="${v === dir}" tabindex="${v === dir ? 0 : -1}" data-v="${v}" class="${v === dir ? 'on' : ''}" aria-label="${l}" title="${l}">${dirIcon(v)}</button>`).join('')}</div><div id="langDD" class="dd-strong"></div><button type="button" class="btn small-btn tr-clear" id="trClear" hidden>Clear all</button>`);
+  setSub(`<div class="seg radios tr-dir" role="radiogroup" aria-label="Direction" data-seg="trDir">${[['text', 't2b', 'Text to braille'], ['dots', 'b2t', 'Braille to text']].map(([v, ic, l]) => `<button type="button" role="radio" aria-checked="${v === dir}" tabindex="${v === dir ? 0 : -1}" data-v="${v}" class="${v === dir ? 'on' : ''}" aria-label="${l}" title="${l}">${dirIcon(v)}</button>`).join('')}</div><div id="langDD" class="dd-strong"></div><button type="button" class="btn small-btn tr-clear" id="trClear" hidden>Clear all</button><button type="button" class="icon-btn tr-cam" id="trCam" aria-label="Read braille with the camera" title="Read with the camera" hidden>${icon('camera', 20)}</button>`);
   view.innerHTML = `
     <div id="trText">
       <div class="tr-ex" id="exDD"></div>
@@ -38,11 +39,13 @@ views.translate = (q) => {
     <div id="trDots"></div>`;
   const showDir = () => {
     $('#trText').hidden = dir !== 'text'; $('#trDots').hidden = dir !== 'dots';
-    $('#langDD').hidden = dir !== 'text'; $('#trClear').hidden = dir !== 'dots';
+    $('#langDD').hidden = dir !== 'text'; $('#trClear').hidden = dir !== 'dots'; $('#trCam').hidden = dir !== 'dots';
     if (dir === 'dots') dotsEditor($('#trDots'));
   };
   bindRadios($('.tr-dir'), (k, v) => { dir = v; store.set('trDir', v); showDir(); });
   $('#trClear').onclick = () => { if (dotsClear) dotsClear(); };
+  // Lines read with the camera replace the cells, a blank cell between lines.
+  $('#trCam').onclick = () => openCamera({ onDone: (lines) => { if (dotsSet && lines.length) dotsSet(lines.join('⠀')); } });
   const inp = $('#trIn');
   // The box grows with the text (field-sizing in CSS; measured here where that isn't supported).
   const fit = CSS.supports('field-sizing', 'content') ? () => {} : () => { inp.style.height = 'auto'; inp.style.height = inp.scrollHeight + 2 + 'px'; };
@@ -76,10 +79,10 @@ views.translate = (q) => {
   const onKey = (e) => { if (dir === 'dots' && dotsKey) dotsKey(e); };
   const onKeyUp = (e) => { if (dir === 'dots' && dotsKeyUp) dotsKeyUp(e); };
   document.addEventListener('keydown', onKey); document.addEventListener('keyup', onKeyUp);
-  return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); };
+  return () => { closeCamera(); document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); };
 };
 // Braille to text: tap dots across one or more cells along the bottom; the likeliest readings are listed above, best first.
-export let dotsKey = null, dotsKeyUp = null, dotsClear = null;
+export let dotsKey = null, dotsKeyUp = null, dotsClear = null, dotsSet = null;
 export function dotsEditor(root) {
   let cells = store.get('trDots', [[5], [1, 2, 4]]);
   if (!Array.isArray(cells) || !cells.length) cells = [[]];
@@ -88,6 +91,7 @@ export function dotsEditor(root) {
   const save = () => store.set('trDots', cells);
   const POS = [1, 4, 2, 5, 3, 6];
   dotsClear = () => { cells = [[]]; cur = 0; save(); draw(); };
+  dotsSet = (uniStr) => { cells = [...uniStr].map((ch) => [1, 2, 3, 4, 5, 6].filter((n) => (ch.charCodeAt(0) - 0x2800) >> (n - 1) & 1)); cur = cells.length - 1; save(); draw(); };
   function draw() {
     // Redrawing replaces the buttons: put keyboard focus back on the same one.
     const a = document.activeElement, keep = a && root.contains(a) ? (a.dataset.n ? `.tb-cell[data-c="${a.closest('.tb-cell').dataset.c}"] [data-n="${a.dataset.n}"]` : a.id ? '#' + a.id : null) : null;

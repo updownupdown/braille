@@ -1,0 +1,206 @@
+// Translate > Braille to text > Camera: read embossed braille one line at a time with the phone's camera.
+// Frames are read straight from the video into a small canvas in memory and dropped; no photo is ever saved.
+import { readLine, wordsOf } from './camread.js';
+import { $, esc, icon } from './core.js';
+
+const WORK = 26; // pixels between dots that the reader works at
+const HINTS = {
+  light: 'Light the page from the side or the top',
+  closer: 'Move closer',
+  farther: 'Move back a little',
+  level: 'Turn the phone to line up with the braille',
+  line: 'Fit one line of braille in the band',
+  unclear: 'Hard to read: light the page from the side or top and hold the phone flat',
+  look: 'Looking for braille…',
+};
+
+let active = null; // the open camera view's close function
+
+// Open the camera view. onDone(lines) gets the lines the user kept, each a string of braille cells.
+export function openCamera({ onDone }) {
+  if (active) active();
+  const root = document.createElement('div');
+  root.className = 'cam';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-label', 'Read braille with the camera');
+  root.innerHTML = `
+    <div class="cam-view">
+      <video class="cam-video" playsinline muted autoplay></video>
+      <canvas class="cam-marks" aria-hidden="true"></canvas>
+      <div class="cam-shade" aria-hidden="true"><div class="cam-band"></div></div>
+      <div class="cam-words" aria-hidden="true"></div>
+      <div class="cam-top">
+        <button type="button" class="icon-btn cam-close" aria-label="Close camera">${icon('close', 20)}</button>
+        <p class="cam-hint" role="status"></p>
+        <button type="button" class="btn small-btn cam-pause" aria-pressed="false">Pause</button>
+      </div>
+    </div>
+    <div class="cam-sheet">
+      <div class="cam-now"><span class="cam-now-t" aria-live="polite"></span><button type="button" class="btn small-btn accent cam-add" disabled>Add line</button></div>
+      <ol class="cam-lines"></ol>
+      <div class="cam-foot"><span class="muted small">Front side only. Nothing is saved.</span><button type="button" class="btn small-btn cam-done" disabled>Use in Braille to text</button></div>
+    </div>`;
+  document.body.appendChild(root);
+  document.body.classList.add('cam-open');
+  const video = $('.cam-video', root), marks = $('.cam-marks', root), band = $('.cam-band', root), wordsEl = $('.cam-words', root);
+  const hintEl = $('.cam-hint', root), nowEl = $('.cam-now-t', root), addBtn = $('.cam-add', root), doneBtn = $('.cam-done', root), pauseBtn = $('.cam-pause', root);
+  const work = document.createElement('canvas');
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+  const kept = [];
+  let stream = null, timer = 0, closed = false, paused = false;
+  let dpSrc = 0, misses = 0, light = null;
+  const lightVote = { x: 0, y: 0 };
+  const recent = []; // cells strings of the last good frames
+  const quality = []; // how well the last frames read (reader score per word; a miss counts as -30), judged by the middle value
+  const unclear = () => quality.length >= 10 && quality.slice().sort((a, b) => a - b)[quality.length >> 1] < 8;
+  const note = (q) => { quality.push(q); if (quality.length > 12) quality.shift(); };
+  let shown = null, shownAt = 0;
+
+  const setHint = (k) => { const t = k ? HINTS[k] : ''; if (hintEl.textContent !== t) hintEl.textContent = t; hintEl.hidden = !t; };
+  function close() {
+    if (closed) return;
+    closed = true; clearTimeout(timer);
+    if (stream) stream.getTracks().forEach((t) => t.stop());
+    if (worker) worker.terminate();
+    video.srcObject = null;
+    root.remove(); document.body.classList.remove('cam-open');
+    document.removeEventListener('keydown', onKey, true);
+    if (active === close) active = null;
+  }
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+  document.addEventListener('keydown', onKey, true);
+  active = close;
+  $('.cam-close', root).onclick = close;
+  $('.cam-close', root).focus();
+  pauseBtn.onclick = () => {
+    paused = !paused;
+    pauseBtn.textContent = paused ? 'Resume' : 'Pause'; pauseBtn.setAttribute('aria-pressed', paused);
+    clearTimeout(timer);
+    if (paused) video.pause(); else { video.play().catch(() => {}); tick(); }
+  };
+  addBtn.onclick = () => {
+    if (!shown) return;
+    kept.push({ cells: shown.cells, text: shown.text });
+    drawKept();
+    addBtn.textContent = 'Added ✓'; setTimeout(() => (addBtn.textContent = 'Add line'), 900);
+  };
+  doneBtn.onclick = () => { const lines = kept.map((k) => k.cells); close(); onDone(lines); };
+  function drawKept() {
+    $('.cam-lines', root).innerHTML = kept.map((k, i) => `<li><span>${esc(k.text)}</span><button type="button" class="icon-btn small" data-rm="${i}" aria-label="Remove line ${i + 1}">${icon('trash', 16)}</button></li>`).join('');
+    doneBtn.disabled = !kept.length;
+  }
+  $('.cam-lines', root).onclick = (e) => { const b = e.target.closest('[data-rm]'); if (b) { kept.splice(Number(b.dataset.rm), 1); drawKept(); } };
+
+  // Where the video is drawn inside the view (object-fit: cover), and the band in video pixels.
+  function layout() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const view = marks.parentElement.getBoundingClientRect(), b = band.getBoundingClientRect();
+    if (!vw || !vh || !view.width) return null;
+    const s = Math.max(view.width / vw, view.height / vh), ox = (view.width - vw * s) / 2, oy = (view.height - vh * s) / 2;
+    const bx = b.left - view.left, by = b.top - view.top;
+    return { s, view, bx, by, bw: b.width, bh: b.height, sx: (bx - ox) / s, sy: (by - oy) / s, sw: b.width / s, sh: b.height / s };
+  }
+  // Frames are read in a worker when the browser allows it (the page stays smooth); otherwise here.
+  let worker = null, seq = 0;
+  const waiting = new Map();
+  try {
+    worker = new Worker(new URL('./camworker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (e) => { const f = waiting.get(e.data.id); waiting.delete(e.data.id); if (f) f(e.data.r); };
+    worker.onerror = () => { worker = null; waiting.forEach((f) => f({ ok: false, hint: 'look' })); waiting.clear(); };
+  } catch { worker = null; }
+  const read = (grey, w, h, opts) => (worker
+    ? new Promise((res) => { const id = ++seq; waiting.set(id, res); worker.postMessage({ id, grey, w, h, opts }, [grey.buffer]); })
+    : Promise.resolve(readLine(grey, w, h, opts)));
+  async function tick() {
+    if (closed || paused) return;
+    const t0 = performance.now();
+    try { await step(); } catch (e) { console.warn('camera read', e); }
+    if (!closed && !paused) timer = setTimeout(tick, Math.max(40, 140 - (performance.now() - t0)));
+  }
+  async function step() {
+    const L = layout();
+    if (!L) { setHint('look'); return; }
+    // Try a few dot sizes until one fits, then follow it.
+    if (!dpSrc || misses > 6) { const guesses = [6, 4.5, 8]; dpSrc = L.sh / guesses[Math.floor(misses / 7) % 3]; if (misses > 20) misses = 0; }
+    const k = Math.min(1, WORK / dpSrc);
+    const cw = Math.max(16, Math.round(L.sw * k)), ch = Math.max(16, Math.round(L.sh * k));
+    work.width = cw; work.height = ch;
+    wctx.drawImage(video, L.sx, L.sy, L.sw, L.sh, 0, 0, cw, ch);
+    const px = wctx.getImageData(0, 0, cw, ch).data, grey = new Float32Array(cw * ch);
+    for (let i = 0, j = 0; j < grey.length; i += 4, j++) grey[j] = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    const r = await read(grey, cw, ch, { dp: dpSrc * k, light, work: WORK });
+    if (closed || paused) return;
+    if (r.ok) {
+      misses = 0;
+      dpSrc = 0.7 * dpSrc + 0.3 * (r.dp / k);
+      // Which side is the front settles over a few frames (it only changes if the light moves).
+      const margin = Math.min(10, Math.abs((r.sides[0].reading?.per ?? -30) - (r.sides[1].reading?.per ?? -30))) + 0.5;
+      lightVote.x = lightVote.x * 0.9 + Math.cos(r.light) * margin; lightVote.y = lightVote.y * 0.9 + Math.sin(r.light) * margin;
+      if (Math.hypot(lightVote.x, lightVote.y) > 25) light = Math.atan2(lightVote.y, lightVote.x);
+      recent.push(r.cells); if (recent.length > 6) recent.shift();
+      draw(L, k, r);
+      note(Math.max(-30, r.reading.per));
+      setHint(r.hint === 'level' || r.hint === 'closer' || r.hint === 'farther' ? r.hint : unclear() ? 'unclear' : null);
+    } else {
+      misses++;
+      if (performance.now() - shownAt > 700) clear();
+      note(-30);
+      setHint(unclear() && r.hint !== 'line' ? 'unclear' : r.hint || 'look');
+    }
+  }
+  function clear() {
+    const c = marks.getContext('2d'); c.clearRect(0, 0, marks.width, marks.height);
+    wordsEl.innerHTML = ''; band.classList.remove('lock');
+  }
+  // Marks over the found dots, a line under each word and the word above it.
+  function draw(L, k, r) {
+    const dpr = window.devicePixelRatio || 1;
+    if (marks.width !== Math.round(L.view.width * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
+    const c = marks.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, L.view.width, L.view.height);
+    const f = L.s / k, X = (x) => L.bx + x * f, Y = (y) => L.by + y * f;
+    const g = r.geometry, ca = Math.cos(g.angle), sa = Math.sin(g.angle), dp = g.dp;
+    const at = (cell, col, row) => ({ x: X(cell.x + col * dp * ca - row * dp * sa), y: Y(cell.y + col * dp * sa + row * dp * ca) });
+    const accent = getComputedStyle(root).getPropertyValue('--cam-mark').trim() || '#5b9bea';
+    c.fillStyle = accent; c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = 1;
+    const rad = Math.max(2, dp * f * 0.16);
+    for (const cell of g.cells) for (let col = 0; col < 2; col++) for (let row = 0; row < 3; row++) {
+      if (!(cell.bits >> (row + 3 * col) & 1)) continue;
+      const p = at(cell, col, row); c.beginPath(); c.arc(p.x, p.y, rad, 0, 7); c.fill(); c.stroke();
+    }
+    // Words: the stable reading of the last few frames when there is one.
+    const count = recent.filter((x) => x === r.cells).length;
+    const words = wordsOf(r.cells, r.reading);
+    c.strokeStyle = accent; c.lineWidth = 2; c.lineCap = 'round';
+    let html = '';
+    for (const w of words) {
+      const a = at(g.cells[w.from], -0.45, 2.7), b = at(g.cells[w.to], 1.45, 2.7);
+      c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
+      const top = at(g.cells[w.from], -0.45, -0.75);
+      if (w.text) html += `<span class="cam-w" style="left:${top.x.toFixed(1)}px;top:${top.y.toFixed(1)}px">${esc(w.text)}</span>`;
+    }
+    wordsEl.innerHTML = html;
+    band.classList.toggle('lock', count >= 3);
+    shownAt = performance.now();
+    const text = r.reading ? r.reading.text : '';
+    // The reading below changes only when a new one has been seen in half of the last few frames.
+    if (count >= 3 && (!shown || shown.cells !== r.cells)) { shown = { cells: r.cells, text }; nowEl.textContent = text; addBtn.disabled = false; }
+  }
+
+  if (!navigator.mediaDevices?.getUserMedia) { fail('This browser can’t use the camera here.'); return close; }
+  navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } })
+    .then((s) => {
+      if (closed) { s.getTracks().forEach((t) => t.stop()); return; }
+      stream = s; video.srcObject = s;
+      const track = s.getVideoTracks()[0], caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (caps.focusMode && caps.focusMode.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+      video.play().catch(() => {});
+      setHint('look');
+      video.addEventListener('loadeddata', () => tick(), { once: true });
+    })
+    .catch((e) => fail(e && e.name === 'NotAllowedError' ? 'Camera access was blocked. Allow the camera for this site in your browser settings, then try again.' : 'No camera could be opened.'));
+  function fail(msg) { setHint(null); $('.cam-view', root).insertAdjacentHTML('beforeend', `<p class="cam-fail">${esc(msg)}</p>`); }
+  return close;
+}
+export const closeCamera = () => { if (active) active(); };
