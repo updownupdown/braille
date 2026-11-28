@@ -1,6 +1,7 @@
 // Translate > Braille to text > Camera: read embossed braille one line at a time with the phone's camera.
 // Frames are read straight from the video into a small canvas in memory and dropped; no photo is ever saved.
-import { readLine, wordsOf } from './camread.js';
+import { LineTracker, readLine, wordsOf } from './camread.js';
+import { readBraille } from './readbraille.js';
 import { $, esc, icon } from './core.js';
 
 const WORK = 26; // pixels between dots that the reader works at
@@ -51,11 +52,11 @@ export function openCamera({ onDone }) {
   let stream = null, timer = 0, closed = false, paused = false;
   let dpSrc = 0, misses = 0, light = null;
   const lightVote = { x: 0, y: 0 };
-  const recent = []; // cells strings of the last good frames
+  const tracker = new LineTracker(); // the line so far, combined over frames
   const quality = []; // how well the last frames read (reader score per word; a miss counts as -30), judged by the middle value
   const unclear = () => quality.length >= 10 && quality.slice().sort((a, b) => a - b)[quality.length >> 1] < 8;
   const note = (q) => { quality.push(q); if (quality.length > 12) quality.shift(); };
-  let shown = null, shownAt = 0;
+  let shown = null, lastOk = 0;
 
   const setHint = (k) => { const t = k ? HINTS[k] : ''; if (hintEl.textContent !== t) hintEl.textContent = t; hintEl.hidden = !t; };
   function close() {
@@ -116,7 +117,7 @@ export function openCamera({ onDone }) {
     if (closed || paused) return;
     const t0 = performance.now();
     try { await step(); } catch (e) { console.warn('camera read', e); }
-    if (!closed && !paused) timer = setTimeout(tick, Math.max(40, 140 - (performance.now() - t0)));
+    if (!closed && !paused) timer = setTimeout(tick, Math.max(30, 90 - (performance.now() - t0)));
   }
   async function step() {
     const L = layout();
@@ -131,20 +132,25 @@ export function openCamera({ onDone }) {
     for (let i = 0, j = 0; j < grey.length; i += 4, j++) grey[j] = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
     const r = await read(grey, cw, ch, { dp: dpSrc * k, light, work: WORK });
     if (closed || paused) return;
+    const now = performance.now();
     if (r.ok) {
-      misses = 0;
+      misses = 0; lastOk = now;
       dpSrc = 0.7 * dpSrc + 0.3 * (r.dp / k);
       // Which side is the front settles over a few frames (it only changes if the light moves).
       const margin = Math.min(10, Math.abs((r.sides[0].reading?.per ?? -30) - (r.sides[1].reading?.per ?? -30))) + 0.5;
-      lightVote.x = lightVote.x * 0.9 + Math.cos(r.light) * margin; lightVote.y = lightVote.y * 0.9 + Math.sin(r.light) * margin;
-      if (Math.hypot(lightVote.x, lightVote.y) > 25) light = Math.atan2(lightVote.y, lightVote.x);
-      recent.push(r.cells); if (recent.length > 6) recent.shift();
-      draw(L, k, r);
+      lightVote.x = lightVote.x * 0.85 + Math.cos(r.light) * margin; lightVote.y = lightVote.y * 0.85 + Math.sin(r.light) * margin;
+      light = Math.hypot(lightVote.x, lightVote.y) > 20 ? Math.atan2(lightVote.y, lightVote.x) : null;
+      // Into the band's own pixels, then combined with the frames before.
+      const g = r.geometry;
+      const fused = tracker.add(g.cells.map((c) => ({ x: c.x / k, bits: c.bits })), g.C / k, g.rowsY[1] / k, L.sw);
+      draw(L, g, k, fused);
       note(Math.max(-30, r.reading.per));
       setHint(r.hint === 'level' || r.hint === 'closer' || r.hint === 'farther' ? r.hint : unclear() ? 'unclear' : null);
     } else {
       misses++;
-      if (performance.now() - shownAt > 700) clear();
+      lightVote.x *= 0.9; lightVote.y *= 0.9;
+      // Nothing readable for a while (moved away, another page): start afresh.
+      if (now - lastOk > 1200) { tracker.reset(); clear(); light = null; }
       note(-30);
       setHint(unclear() && r.hint !== 'line' ? 'unclear' : r.hint || 'look');
     }
@@ -152,40 +158,49 @@ export function openCamera({ onDone }) {
   function clear() {
     const c = marks.getContext('2d'); c.clearRect(0, 0, marks.width, marks.height);
     wordsEl.innerHTML = ''; band.classList.remove('lock');
+    shown = null; nowEl.textContent = ''; addBtn.disabled = true;
   }
-  // Marks over the found dots, a line under each word and the word above it.
-  function draw(L, k, r) {
+  // Marks over the line's dots, a line under each word and the word above it, all from the combined reading,
+  // placed along the line as this frame found it. The text below shows the same reading.
+  function draw(L, g, k, fused) {
     const dpr = window.devicePixelRatio || 1;
     if (marks.width !== Math.round(L.view.width * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
     const c = marks.getContext('2d');
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, L.view.width, L.view.height);
-    const f = L.s / k, X = (x) => L.bx + x * f, Y = (y) => L.by + y * f;
-    const g = r.geometry, ca = Math.cos(g.angle), sa = Math.sin(g.angle), dp = g.dp;
-    const at = (cell, col, row) => ({ x: X(cell.x + col * dp * ca - row * dp * sa), y: Y(cell.y + col * dp * sa + row * dp * ca) });
+    if (!fused.slots.length || !g.cells.length) return;
+    const ca = Math.cos(g.angle), sa = Math.sin(g.angle), dp = g.dp / k, x0 = g.cells[0].x / k, y0 = g.cells[0].y / k;
+    // A point of a cell whose left column is at x along the line (band pixels) → the screen.
+    const at = (x, col, row) => {
+      const bx = x + col * dp * ca - row * dp * sa, by = y0 + (x - x0) * Math.tan(g.angle) + col * dp * sa + row * dp * ca;
+      return { x: L.bx + bx * L.s, y: L.by + by * L.s };
+    };
     const accent = getComputedStyle(root).getPropertyValue('--cam-mark').trim() || '#5b9bea';
     c.fillStyle = accent; c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = 1;
-    const rad = Math.max(2, dp * f * 0.16);
-    for (const cell of g.cells) for (let col = 0; col < 2; col++) for (let row = 0; row < 3; row++) {
-      if (!(cell.bits >> (row + 3 * col) & 1)) continue;
-      const p = at(cell, col, row); c.beginPath(); c.arc(p.x, p.y, rad, 0, 7); c.fill(); c.stroke();
+    const rad = Math.max(2, dp * L.s * 0.16);
+    for (const sl of fused.slots) {
+      c.globalAlpha = sl.sure > 0.85 ? 1 : 0.45; // dots still in doubt are fainter
+      for (let col = 0; col < 2; col++) for (let row = 0; row < 3; row++) {
+        if (!(sl.bits >> (row + 3 * col) & 1)) continue;
+        const p = at(sl.x, col, row); c.beginPath(); c.arc(p.x, p.y, rad, 0, 7); c.fill(); c.stroke();
+      }
     }
-    // Words: the stable reading of the last few frames when there is one.
-    const count = recent.filter((x) => x === r.cells).length;
-    const words = wordsOf(r.cells, r.reading);
+    c.globalAlpha = 1;
+    const reading = readBraille(fused.cells)[0] || null;
+    const words = wordsOf([...fused.cells], reading);
     c.strokeStyle = accent; c.lineWidth = 2; c.lineCap = 'round';
     let html = '';
     for (const w of words) {
-      const a = at(g.cells[w.from], -0.45, 2.7), b = at(g.cells[w.to], 1.45, 2.7);
+      const a = at(fused.slots[w.from].x, -0.45, 2.7), b = at(fused.slots[w.to].x, 1.45, 2.7);
       c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
-      const top = at(g.cells[w.from], -0.45, -0.75);
+      const top = at(fused.slots[w.from].x, -0.45, -0.75);
       if (w.text) html += `<span class="cam-w" style="left:${top.x.toFixed(1)}px;top:${top.y.toFixed(1)}px">${esc(w.text)}</span>`;
     }
     wordsEl.innerHTML = html;
-    band.classList.toggle('lock', count >= 3);
-    shownAt = performance.now();
-    const text = r.reading ? r.reading.text : '';
-    // The reading below changes only when a new one has been seen in half of the last few frames.
-    if (count >= 3 && (!shown || shown.cells !== r.cells)) { shown = { cells: r.cells, text }; nowEl.textContent = text; addBtn.disabled = false; }
+    const settled = fused.frames >= 3 && fused.slots.every((sl) => sl.sure > 0.7);
+    band.classList.toggle('lock', settled);
+    const text = reading ? reading.text : '';
+    if (!shown || shown.cells !== fused.cells) { shown = { cells: fused.cells, text }; nowEl.textContent = text; }
+    addBtn.disabled = !text;
   }
 
   if (!navigator.mediaDevices?.getUserMedia) { fail('This browser can’t use the camera here.'); return close; }

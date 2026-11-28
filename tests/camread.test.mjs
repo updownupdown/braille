@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { readLine, wordsOf } from '../site/js/camread.js';
+import { LineTracker, readLine, wordsOf } from '../site/js/camread.js';
 
 // Binary greyscale PGM (P5) → { w, h, data }.
 function pgm(name) {
@@ -45,4 +45,20 @@ test('a blank page reads nothing and asks for light', () => {
 test('words line up with the cells between blanks', () => {
   const ws = wordsOf('⠎⠕⠀⠠⠠⠧', { text: 'so VERY' });
   assert.deepEqual(ws.map((w) => [w.from, w.to, w.text]), [[0, 1, 'so'], [3, 5, 'VERY']]);
+});
+
+test('combining frames: a dot misread in one frame is outvoted, a shifted view lines up', () => {
+  const C = 20, truth = [0b000001, 0b000011, 0b001001, 0, 0b011001, 0b010001];
+  const frame = (shift, flip = -1) => truth.map((bits, i) => ({ x: 10 + i * C - shift, bits: i === flip ? bits ^ 0b100000 : bits }))
+    .filter((c) => c.x >= 0);
+  const t = new LineTracker();
+  t.add(frame(0), C, 30, 200);
+  t.add(frame(0, 2), C, 30, 200);
+  t.add(frame(3), C, 31, 200);
+  const r = t.add(frame(5, 4), C, 30, 200);
+  assert.equal(r.frames, 4);
+  assert.deepEqual(r.slots.map((s) => s.bits), truth);
+  // A different line (moved down by more than a cell) starts afresh.
+  const r2 = t.add(frame(0), C, 60, 200);
+  assert.equal(r2.frames, 1);
 });
