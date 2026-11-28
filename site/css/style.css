@@ -1301,7 +1301,7 @@ body[data-page="home"] .top:not(.scrolled) { border-bottom-color: transparent; b
 .tb-list li > span { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .85rem; color: var(--muted); }
 .tb-tok { display: inline-flex; align-items: center; gap: 6px; }
 .tb-tok i { font-style: normal; color: var(--ink); font-weight: 500; }
-.tb-c { display: inline-flex; }
+.tb-c { display: inline-flex; gap: 6px; } /* a sign of two or more cells keeps the space between cells */
 
 /* ---------- games round ---------- */
 /* One stats row: left, centre, right */
