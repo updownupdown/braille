@@ -21,7 +21,7 @@ views.translate = (q) => {
   let mode = q.get('lang') ? (q.get('lang') === 'en' ? 'en2' : q.get('lang')) : store.get('trMode', 'en2');
   const initial = q.get('text') || store.get('trText', 'Welcome to Canada. The washroom is on floor 2.');
   setTitle('Translate');
-  let dir = q.get('text') ? 'text' : store.get('trDir', 'text');
+  let dir = q.get('dir') === 'dots' ? 'dots' : q.get('text') ? 'text' : store.get('trDir', 'text');
   setSub(`<div class="seg radios tr-dir" role="radiogroup" aria-label="Direction" data-seg="trDir">${[['text', 't2b', 'Text to braille'], ['dots', 'b2t', 'Braille to text']].map(([v, ic, l]) => `<button type="button" role="radio" aria-checked="${v === dir}" tabindex="${v === dir ? 0 : -1}" data-v="${v}" class="${v === dir ? 'on' : ''}" aria-label="${l}" title="${l}">${dirIcon(v)}</button>`).join('')}</div><div id="langDD" class="dd-strong"></div><button type="button" class="btn small-btn tr-clear" id="trClear" hidden>Clear all</button>`);
   view.innerHTML = `
     <div id="trText">
