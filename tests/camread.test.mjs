@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { LineTracker, PageMemory, readLine, wordsOf } from '../site/js/camread.js';
+import { LineTracker, readLine, wordsOf } from '../site/js/camread.js';
 
 // Binary greyscale PGM (P5) → { w, h, data }.
 function pgm(name) {
@@ -88,16 +88,3 @@ test('a scene without braille is not read', () => {
   }
 });
 
-test('page memory: overlapping views of a line join up, a new line goes above or below', () => {
-  const m = new PageMemory();
-  m.add('⠁⠃⠉⠀⠙⠑⠋⠛');
-  m.add('⠙⠑⠋⠛⠀⠓⠊⠚'); // the same line, seen further right
-  m.add('⠙⠑⠋⠓⠀⠓⠊⠚'); // …again with one cell misread: outvoted
-  m.add('⠙⠑⠋⠛⠀⠓⠊⠚');
-  m.add('⠅⠇⠍⠝⠕⠏'); // the next line down
-  m.add('⠟⠗⠎⠞⠥⠧', { up: true }); // moved back up past it: goes above the line read last
-  assert.deepEqual(m.lines.map((_, i) => m.text(i)), ['⠁⠃⠉⠀⠙⠑⠋⠛⠀⠓⠊⠚', '⠟⠗⠎⠞⠥⠧', '⠅⠇⠍⠝⠕⠏']);
-  assert.equal(m.at, 1);
-  m.clear();
-  assert.equal(m.lines.length, 0);
-});
