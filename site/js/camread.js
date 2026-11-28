@@ -241,7 +241,7 @@ function readLineAt(Q, L, a, dp, W, at, G) {
   while (cells.length && (!inside(cells[0]) || !cells[0].bits)) cells.shift();
   while (cells.length && (!inside(cells[cells.length - 1]) || !cells[cells.length - 1].bits)) cells.pop();
   if (!cells.length) return null;
-  return { angle: a, rows: L, dp: dpl, C, x0, dx, xAt: (k, ci = 0) => unwarp(x0 + k * C + ci * dx), cells, used, n: sel.length };
+  return { fitS: fit.s, nUsed: used.length, angle: a, rows: L, dp: dpl, C, x0, dx, xAt: (k, ci = 0) => unwarp(x0 + k * C + ci * dx), cells, used, n: sel.length };
 }
 function bestReading(str) {
   const s = str.replace(/^⠀+|⠀+$/g, '');
@@ -266,7 +266,8 @@ function bestReading(str) {
  * front side steady between frames).
  * Returns { ok, hint, dp, light, contrast, front: {cells, text, reading, geometry}, dots } in picture pixels.
  * G (for tests and tuning): gt / jit (grid reading threshold and search), warps, clo / chi / cpen (cell pitch
- * search), ctx (judge the side by every line in view), retry, grid.
+ * search), ctx (judge the side by every line in view), retry, grid, ghost / ghostA (drop false dots between
+ * dots of the other side), minC (least contrast that counts as braille).
  */
 export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 0.1, nf = 0.35, tf = 0.35, work = 22, side = 0, ...G } = {}) {
   const src = img instanceof Float32Array ? img : Float32Array.from(img);
@@ -295,7 +296,15 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   best = quantile(R.r, 0.995, 3);
   const noise = quantile(f, 0.5, 7) + 1e-4;
   const contrast = best / noise;
-  const found = peaks(R.r, W, H, best * tf, d * nf);
+  let found = peaks(R.r, W, H, best * tf, d * nf);
+  // A false dot appears between two dots of the other side that sit one above the other along the light:
+  // the lit edge of one and the shaded edge of the next look like a dot of the opposite kind. Drop a dot
+  // flanked like that along the light by two stronger dots of the other kind.
+  if (G.ghost !== 0) {
+    const ux = Math.cos(th), uy = Math.sin(th), tol = d * 0.3;
+    const other = (p, s) => found.some((q) => q.v * p.v < 0 && q.a > p.a * (G.ghostA ?? 1.2) && Math.hypot(q.x - (p.x + s * ux), q.y - (p.y + s * uy)) < tol);
+    found = found.filter((p) => { for (const f of [0.5, 0.75, 1]) { const s = f * d; if (other(p, s) && other(p, -s)) return false; } return true; });
+  }
   // The dots' own spacing: the commonest distance to the nearest dot of the same kind. When the guess was
   // off by much, read again at the measured size.
   if (!G.again && found.length >= 12) {
@@ -310,7 +319,7 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
     const reading = line ? bestReading(uni(line.cells)) : null;
     // How much of every line in view reads as words (cells weighted), unless G.ctx is false.
     let ctx = null;
-    if (G.ctx ?? true) {
+    if (G.ctx) {
       let num = 0, den = 0;
       for (const l of lineOf(P, d, H / 2, W, (x, y) => sign * sample(R.r, W, H, x, y), { ...G, warps: [0] }, true) || []) {
         const rd = bestReading(uni(l.cells)); if (!rd) continue; const n = l.cells.length; num += rd.eng * n; den += n;
@@ -334,12 +343,14 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   }
   const dots = found.map((p) => ({ ...back(p), front: p.v * front.sign > 0 }));
   let hint = null;
-  if (!found.length || contrast < 6) hint = 'light';
+  if (!found.length || contrast < (G.minC ?? 12)) hint = found.length > 20 && contrast >= 6 ? 'light' : 'look';
   else if (!front.line) hint = front.P.length < 6 ? 'light' : 'line';
   else if (front.line.dp / scale < 9) hint = 'closer';
   else if (front.line.dp * 2.6 > H * 0.95) hint = 'farther';
   else if (Math.abs(front.line.angle) > (6 * Math.PI) / 180) hint = 'level';
-  const out = { margin: Math.abs(sc(sides[0]) - sc(sides[1])), sides: sides.map((x) => ({ sign: x.sign, cells: x.line ? uni(x.line.cells) : '', reading: x.reading })), front: front.sign, ok: !!(front.line && front.reading), hint, contrast, light: lightOut, dots, dp: front.line ? front.line.dp / scale : dp };
+  const fl = front.line;
+  const q = fl ? { fit: fl.fitS / fl.n, used: fl.nUsed / fl.n, n: fl.n, cells: fl.cells.filter((c) => c.bits).length, eng: front.reading?.eng ?? -1, contrast, ndots: found.length } : null;
+  const out = { q, margin: Math.abs(sc(sides[0]) - sc(sides[1])), sides: sides.map((x) => ({ sign: x.sign, cells: x.line ? uni(x.line.cells) : '', reading: x.reading })), front: front.sign, ok: !!(front.line && front.reading) && contrast >= (G.minC ?? 12) && front.line.n >= 8, hint, contrast, light: lightOut, dots, dp: front.line ? front.line.dp / scale : dp };
   if (front.line) {
     const L = front.line, s = 1 / scale;
     // Where each cell sits, for drawing: its top-left dot and the line's tilt.
@@ -437,4 +448,45 @@ export class LineTracker {
     while (slots.length && !slots[slots.length - 1].bits) slots.pop();
     return { cells: slots.map((s) => String.fromCharCode(0x2800 + s.bits)).join(''), slots, frames: this.frames };
   }
+}
+
+// What has been read of the page so far: lines of cells built up from confident readings. A new reading is
+// lined up with the line it overlaps (most matching cells) and votes on each cell; one that overlaps no line
+// starts a new one next to the line read last (below it, or above when the reader moved up).
+export class PageMemory {
+  constructor() { this.clear(); }
+  clear() { this.lines = []; this.at = -1; this.span = null; }
+  // cells: braille string (blank cell = space). up: the reader moved up the page since the last line.
+  add(cells, { up = false } = {}) {
+    const s = [...cells.replace(/^⠀+|⠀+$/g, '')];
+    if (s.length < 3) return this.at;
+    let best = null;
+    this.lines.forEach((line, li) => {
+      const cur = this.cellsOf(li);
+      for (let o = -s.length + 3; o <= cur.length - 3; o++) {
+        let same = 0, n = 0;
+        for (let i = 0; i < s.length; i++) { const j = o + i; if (j < 0 || j >= cur.length) continue; n++; if (cur[j] === s[i]) same++; }
+        const need = Math.min(4, s.length, cur.length);
+        if (n >= need && same / n >= (n < 8 ? 0.75 : 0.6) && (!best || same > best.same)) best = { li, o, same };
+      }
+    });
+    let li, o;
+    if (best) ({ li, o } = best);
+    else {
+      li = this.at < 0 ? this.lines.length : up ? this.at : this.at + 1;
+      this.lines.splice(li, 0, []); o = 0;
+    }
+    const line = this.lines[li];
+    // Grow the line to the left or right as needed.
+    if (o < 0) { line.unshift(...Array.from({ length: -o }, () => ({ v: new Map(), n: 0 }))); o = 0; }
+    while (line.length < o + s.length) line.push({ v: new Map(), n: 0 });
+    s.forEach((c, i) => { const slot = line[o + i]; slot.v.set(c, (slot.v.get(c) || 0) + 1); slot.n++; });
+    this.at = li; this.span = [o, o + s.length - 1];
+    return li;
+  }
+  // A line's cells, each the reading most votes went to.
+  cellsOf(li) {
+    return (this.lines[li] || []).map((slot) => { let b = BLANK, m = -1; for (const [c, k] of slot.v) if (k > m) { m = k; b = c; } return b; });
+  }
+  text(li) { return this.cellsOf(li).join('').replace(/^⠀+|⠀+$/g, ''); }
 }

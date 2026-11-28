@@ -1,6 +1,6 @@
 // Camera reading: Chromium's fake camera plays a photo of a braille page (Alice in Wonderland, chapter 1,
 // pre-UEB contracted) with the line "the trouble of getting" in the guide band. The view must read it,
-// keep it with Add line, and hand it to Braille to text. Run: node tests/camera.mjs   (needs playwright)
+// keep it in the page memory, and hand it to Braille to text when closed. Run: node tests/camera.mjs   (needs playwright)
 // SHOTS=dir saves screenshots.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -31,26 +31,22 @@ page.on('console', (m) => { if (m.type() === 'error' && !/version\.json|favicon|
 await page.goto(base + '#/translate?dir=dots');
 await page.waitForSelector('#trCam:not([hidden])');
 await page.click('#trCam');
+// Words over the line, then the line in the page memory at the bottom.
 let text = '';
-for (let i = 0; i < 60 && !/trouble/.test(text); i++) { await page.waitForTimeout(250); text = await page.textContent('.cam-now-t'); }
-if (!/trouble/.test(text)) failures.push(`camera read "${text}", expected "the trouble of getting"`);
-const words = await page.$$eval('.cam-w', (els) => els.map((e) => e.textContent));
-if (!words.length) failures.push('no words drawn over the line');
+for (let i = 0; i < 60 && !/trouble/.test(text); i++) { await page.waitForTimeout(250); text = (await page.$$eval('.cam-w', (els) => els.map((e) => e.textContent))).join(' '); }
+if (!/trouble/.test(text)) failures.push(`camera words "${text}", expected "trouble"`);
+let mem = '';
+for (let i = 0; i < 40 && !/trouble/.test(mem); i++) { await page.waitForTimeout(250); mem = (await page.textContent('.cam-mem-lines')) || ''; }
+if (!/trouble/.test(mem)) failures.push(`page memory shows "${mem}", expected the line`);
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
-// Read closely: a second of frames, voted, held on a still picture; Resume goes back to live reading.
-await page.click('.cam-deep');
-let held = '';
-for (let i = 0; i < 40 && !/Held still/.test(held); i++) { await page.waitForTimeout(250); held = await page.textContent('.cam-hint'); }
-const close = await page.textContent('.cam-now-t');
-if (!/trouble/.test(close)) failures.push(`Read closely gave "${close}" (hint "${held}")`);
-if (await page.textContent('.cam-pause') !== 'Resume') failures.push('Read closely did not hold the picture');
-if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-close.png` });
-if (failures.length) { console.error(failures.join('\n'), errs); process.exit(1); }
-await page.click('.cam-add');
-await page.click('.cam-pause');
-await page.click('.cam-done');
+// Clear empties the memory (it fills again from the same line).
+// (Checked in the same moment as the click: the next settled frame may add the line back right away.)
+if (!(await page.$eval('.cam-clear', (b) => { b.click(); return b.closest('.cam-mem').hidden; }))) failures.push('Clear did not empty the page memory');
+for (let i = 0; i < 40 && !/trouble/.test(mem = (await page.textContent('.cam-mem-lines')) || ''); i++) await page.waitForTimeout(250);
+// Closing hands the page so far to Braille to text.
+await page.click('.cam-close');
 await page.waitForTimeout(300);
-if (await page.$('.cam')) failures.push('camera view still open after Use in Braille to text');
+if (await page.$('.cam')) failures.push('camera view still open after closing');
 const out = await page.textContent('#tbOut');
 if (!/trouble/.test(out)) failures.push(`Braille to text shows "${out.slice(0, 80)}" after the camera`);
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-after.png` });
@@ -60,4 +56,4 @@ if (await page.$('.cam')) failures.push('Escape did not close the camera view');
 if (errs.length) failures.push(errs.join(' | '));
 await browser.close(); server.close();
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
-console.log('camera: read "' + text + '", read closely "' + close + '", and handed it to Braille to text');
+console.log('camera: read "' + text + '", kept "' + mem.trim() + '" and handed it to Braille to text');
