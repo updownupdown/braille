@@ -219,13 +219,18 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   const B = gauss(f, W, H, Math.max(0.8, d * sf));
   const r = d * rf;
   // Light direction: the angle (mod 180°) whose pattern matches the dots most strongly.
+  // Coarse steps on a sparse grid first, then finer steps around the best (or around the known light).
+  // (Ranked by the 4th-power mean of the match, which rewards a few strong dots without sorting.)
   let th = 0, best = -1;
-  const tries = light == null ? [...Array(18).keys()].map((i) => (i * Math.PI) / 18) : [-2, -1, 0, 1, 2].map((i) => (light % Math.PI) + (i * Math.PI) / 18);
-  for (const t of tries) {
-    const m = dipole(B, W, H, t, r, 2), q = quantile(m.r, 0.995, 3);
-    if (q > best) { best = q; th = t; }
-  }
+  const peaky = (a) => { let s = 0; for (let i = 0; i < a.length; i++) { const v = a[i] * a[i]; s += v * v; } return s / a.length; };
+  const tryAngles = (list, step) => { for (const t of list) { const q = peaky(dipole(B, W, H, t, r, step).r); if (q > best) { best = q; th = t; } } };
+  const deg = Math.PI / 180;
+  if (light == null) tryAngles([0, 30, 60, 90, 120, 150].map((a) => a * deg), 3);
+  else th = light % Math.PI;
+  const c0 = th; best = -1;
+  tryAngles([-10, -5, 0, 5, 10].map((a) => c0 + a * deg), 2);
   const R = dipole(B, W, H, th, r, 1);
+  best = quantile(R.r, 0.995, 3);
   const noise = quantile(f, 0.5, 7) + 1e-4;
   const contrast = best / noise;
   const found = peaks(R.r, W, H, best * tf, d * nf);
@@ -240,7 +245,7 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   const known = light == null ? null : Math.cos(th - light) > 0 ? 1 : -1;
   // Light usually falls from beyond the top of the page (the reader and phone shade the near side): a small nudge.
   const fromTop = (s) => Math.sin(s.sign > 0 ? th : th + Math.PI);
-  const sc = (s) => (s.reading ? Math.max(-30, s.reading.per) : -30) + 3 * fromTop(s) + (known === s.sign ? 8 : 0);
+  const sc = (s) => (s.reading ? Math.max(-30, s.reading.per) : -30) + 3 * fromTop(s) + (known === s.sign ? 5 : 0);
   const front = side ? sides.find((x) => x.sign === side) : sc(sides[0]) >= sc(sides[1]) ? sides[0] : sides[1];
   const lightOut = front.sign > 0 ? th : th + Math.PI;
   const dots = found.map((p) => ({ ...back(p), front: p.v * front.sign > 0 }));
@@ -286,4 +291,66 @@ export function wordsOf(cells, reading) {
   }
   const texts = reading ? reading.text.split(' ') : [];
   return spans.map((s, i) => ({ ...s, text: spans.length === texts.length ? texts[i] : i === 0 ? reading?.text || '' : '' }));
+}
+
+// Combines the cells read from successive frames into one steadier line. Frames are lined up by their cells'
+// positions (the phone drifts a little between frames), each dot is a running vote, and a dot shows when it
+// was seen in most recent frames. Positions are along the line, in the band's pixels.
+export class LineTracker {
+  constructor({ keep = 0.75 } = {}) { this.keep = keep; this.reset(); }
+  reset() { this.slots = []; this.C = 0; this.y = 0; this.bad = 0; this.frames = 0; }
+  // cells: [{ x, bits }] left to right (x of the cell's left column); C: cell spacing; y: the line's middle row.
+  add(cells, C, y, width = Infinity) {
+    if (!cells.length) return this.result();
+    const k = this.keep;
+    if (!this.slots.length || Math.abs(y - this.y) > C * 0.6 || Math.abs(C - this.C) > this.C * 0.15) this.reset();
+    if (this.slots.length) {
+      // How far the line moved: the offset that best matches this frame's dots with the votes so far.
+      const near = (x) => this.slots.reduce((b, s) => (Math.abs(s.x - x) < Math.abs(b.x - x) ? s : b));
+      const diffs = cells.filter((c) => c.bits).map((c) => c.x - near(c.x).x).filter((d) => Math.abs(d) < C / 2).sort((a, b) => a - b);
+      const o0 = diffs.length ? diffs[diffs.length >> 1] : 0;
+      let best = { s: -Infinity, o: o0 };
+      for (const o of [o0 - C, o0, o0 + C]) {
+        let agree = 0, n = 0;
+        for (const c of cells) {
+          const s = near(c.x - o);
+          if (Math.abs(c.x - o - s.x) > C / 3 || s.seen < 1) continue;
+          const f = this.bitsOf(s);
+          for (let j = 0; j < 6; j++) if ((c.bits >> j & 1) || (f >> j & 1)) { n++; if ((c.bits >> j & 1) === (f >> j & 1)) agree++; }
+        }
+        const sc = n ? agree / n : 0;
+        if (sc > best.s) best = { s: sc, o };
+      }
+      if (best.s < 0.5) { if (++this.bad >= 3) this.reset(); else return this.result(); }
+      else { this.bad = 0; for (const s of this.slots) s.x += best.o; }
+    }
+    this.C = this.C ? this.C * 0.7 + C * 0.3 : C;
+    this.y = this.y ? this.y * 0.7 + y * 0.3 : y;
+    const lo = cells[0].x - C / 2, hi = cells[cells.length - 1].x + C / 2, used = new Set();
+    for (const c of cells) {
+      let s = this.slots.find((t) => !used.has(t) && Math.abs(t.x - c.x) < C / 3);
+      if (!s) { s = { x: c.x, votes: [0, 0, 0, 0, 0, 0], seen: 0 }; this.slots.push(s); }
+      used.add(s);
+      for (let j = 0; j < 6; j++) s.votes[j] = s.votes[j] * k + (c.bits >> j & 1);
+      s.seen = s.seen * k + 1;
+      s.x = s.x * 0.6 + c.x * 0.4;
+    }
+    // A slot in view that this frame saw nothing at (between its cells) counts as blank; slots far out of view go.
+    for (const s of this.slots) if (!used.has(s) && s.x > lo && s.x < hi) { s.votes = s.votes.map((v) => v * k); s.seen = s.seen * k + 1; }
+    this.slots = this.slots.filter((s) => s.x > -C && s.x < width + C && s.seen > 0.3).sort((a, b) => a.x - b.x);
+    this.frames++;
+    return this.result();
+  }
+  bitsOf(s) { let b = 0; for (let j = 0; j < 6; j++) if (s.votes[j] > s.seen * 0.5) b |= 1 << j; return b; }
+  // { cells: braille string, slots: [{ x, bits, sure }] } — sure is how settled the cell's dots are (0.5–1).
+  result() {
+    const slots = this.slots.map((s) => {
+      const bits = this.bitsOf(s);
+      const sure = s.votes.reduce((a, v) => a + Math.max(v, s.seen - v) / s.seen, 0) / 6;
+      return { x: s.x, bits, sure, seen: s.seen };
+    });
+    while (slots.length && !slots[0].bits) slots.shift();
+    while (slots.length && !slots[slots.length - 1].bits) slots.pop();
+    return { cells: slots.map((s) => String.fromCharCode(0x2800 + s.bits)).join(''), slots, frames: this.frames };
+  }
 }
