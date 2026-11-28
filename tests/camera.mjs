@@ -40,8 +40,8 @@ for (let i = 0; i < 40 && !/trouble/.test(mem); i++) { await page.waitForTimeout
 if (!/trouble/.test(mem)) failures.push(`page memory shows "${mem}", expected the line`);
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
 // Clear empties the memory (it fills again from the same line).
-await page.click('.cam-clear');
-if (!(await page.$eval('.cam-mem', (e) => e.hidden))) failures.push('Clear did not empty the page memory');
+// (Checked in the same moment as the click: the next settled frame may add the line back right away.)
+if (!(await page.$eval('.cam-clear', (b) => { b.click(); return b.closest('.cam-mem').hidden; }))) failures.push('Clear did not empty the page memory');
 for (let i = 0; i < 40 && !/trouble/.test(mem = (await page.textContent('.cam-mem-lines')) || ''); i++) await page.waitForTimeout(250);
 // Closing hands the page so far to Braille to text.
 await page.click('.cam-close');
