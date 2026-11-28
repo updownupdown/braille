@@ -1,6 +1,6 @@
 // Camera reading: Chromium's fake camera plays a photo of a braille page (Alice in Wonderland, chapter 1,
 // pre-UEB contracted) with the line "the trouble of getting" in the guide band. The view must read it,
-// keep it in the page memory, and hand it to Braille to text when closed. Run: node tests/camera.mjs   (needs playwright)
+// pause on it, and close. Run: node tests/camera.mjs   (needs playwright)
 // SHOTS=dir saves screenshots.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -35,25 +35,25 @@ await page.click('#trCam');
 let text = '';
 for (let i = 0; i < 60 && !/trouble/.test(text); i++) { await page.waitForTimeout(250); text = (await page.$$eval('.cam-w', (els) => els.map((e) => e.textContent))).join(' '); }
 if (!/trouble/.test(text)) failures.push(`camera words "${text}", expected "trouble"`);
-let mem = '';
-for (let i = 0; i < 40 && !/trouble/.test(mem); i++) { await page.waitForTimeout(250); mem = (await page.textContent('.cam-mem-lines')) || ''; }
-if (!/trouble/.test(mem)) failures.push(`page memory shows "${mem}", expected the line`);
+// Words are shown whole, never cut short.
+if (await page.$$eval('.cam-w', (els) => els.some((e) => e.textContent.includes('…') || e.scrollWidth > e.clientWidth + 1))) failures.push('a word label is cut short');
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
-// Clear empties the memory (it fills again from the same line).
-// (Checked in the same moment as the click: the next settled frame may add the line back right away.)
-if (!(await page.$eval('.cam-clear', (b) => { b.click(); return b.closest('.cam-mem').hidden; }))) failures.push('Clear did not empty the page memory');
-for (let i = 0; i < 40 && !/trouble/.test(mem = (await page.textContent('.cam-mem-lines')) || ''); i++) await page.waitForTimeout(250);
-// Closing hands the page so far to Braille to text.
+// Pause holds the picture and its reading; Play goes on.
+await page.click('.cam-play');
+await page.waitForTimeout(600);
+const held = (await page.$$eval('.cam-w', (els) => els.map((e) => e.textContent))).join(' ');
+if (await page.getAttribute('.cam-play', 'aria-label') !== 'Play' || !/trouble/.test(held)) failures.push(`pause: "${held}"`);
+if (!(await page.$eval('.cam-video', (v) => v.paused))) failures.push('pause did not hold the picture');
+await page.click('.cam-play');
+await page.click('.cam-pace');
+if (await page.getAttribute('.cam-pace', 'aria-pressed') !== 'true') failures.push('battery saver did not switch on');
 await page.click('.cam-close');
 await page.waitForTimeout(300);
 if (await page.$('.cam')) failures.push('camera view still open after closing');
-const out = await page.textContent('#tbOut');
-if (!/trouble/.test(out)) failures.push(`Braille to text shows "${out.slice(0, 80)}" after the camera`);
-if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-after.png` });
 // Escape closes the view and stops the camera.
 await page.click('#trCam'); await page.waitForTimeout(400); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
 if (await page.$('.cam')) failures.push('Escape did not close the camera view');
 if (errs.length) failures.push(errs.join(' | '));
 await browser.close(); server.close();
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
-console.log('camera: read "' + text + '", kept "' + mem.trim() + '" and handed it to Braille to text');
+console.log('camera: read "' + text + '", paused on "' + held + '"');

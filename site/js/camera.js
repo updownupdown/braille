@@ -1,13 +1,14 @@
 // Translate > Braille to text > Camera: read embossed braille one line at a time with the phone's camera.
 // Frames are read straight from the video into a small canvas in memory and dropped; no photo is ever saved.
-// What is read with confidence builds up a memory of the page (cleared with Clear, or by closing the view).
-import { LineTracker, PageMemory, readLine } from './camread.js';
+import { LineTracker, readLine } from './camread.js';
 import { readBraille } from './readbraille.js';
 import { $, esc, icon } from './core.js';
 
 const WORK = 22; // pixels between dots that the reader works at
 const LIVE = { work: WORK, warps: [0, -0.08, 0.08] };
 const BLANK = '⠀';
+// Time between frames (ms): normal, and slow to spare the battery.
+const PACE = { normal: 90, slow: 400 };
 // Short, steady words; the band's colour says the rest (white: looking, amber: hard to read, blue: reading).
 const HINTS = {
   look: 'Point at a line of braille',
@@ -37,11 +38,9 @@ function wordsIn(cells) {
   }
   return out;
 }
-const wordsHTML = (cells) => wordsIn([...cells]).map((w) => (w.known ? esc(w.text) : `<span class="unk" title="Not sure">${'·'.repeat(Math.min(4, w.to - w.from + 1))}</span>`)).join(' ');
 
-// Open the camera view. onDone(lines) gets the page read so far when the view is closed, one string of
-// braille cells per line.
-export function openCamera({ onDone }) {
+// Open the camera view over the page.
+export function openCamera() {
   if (active) active();
   const root = document.createElement('div');
   root.className = 'cam';
@@ -58,26 +57,25 @@ export function openCamera({ onDone }) {
         <p class="cam-hint" role="status"></p>
         <button type="button" class="icon-btn cam-close" aria-label="Close camera">${icon('close', 26)}</button>
       </div>
-      <div class="cam-mem" hidden>
-        <div class="cam-mem-lines" aria-live="polite"></div>
-        <button type="button" class="btn small-btn cam-clear" aria-label="Clear what was read">${icon('trash', 16)} Clear</button>
+      <div class="cam-bottom">
+        <button type="button" class="btn small-btn cam-pace" aria-pressed="false" title="Read fewer frames a second to spare the battery">Normal speed</button>
+        <button type="button" class="icon-btn cam-play" aria-label="Pause" title="Pause">${icon('pause', 26)}</button>
       </div>
     </div>`;
   document.body.appendChild(root);
   document.body.classList.add('cam-open');
   const video = $('.cam-video', root), marks = $('.cam-marks', root), band = $('.cam-band', root), wordsEl = $('.cam-words', root);
-  const hintEl = $('.cam-hint', root), memEl = $('.cam-mem', root), memLines = $('.cam-mem-lines', root);
+  const hintEl = $('.cam-hint', root), playBtn = $('.cam-play', root), paceBtn = $('.cam-pace', root);
   const work = document.createElement('canvas');
   const wctx = work.getContext('2d', { willReadFrequently: true });
-  let stream = null, timer = 0, closed = false;
+  let stream = null, timer = 0, closed = false, paused = false, pace = 'normal';
   let dpSrc = 0, misses = 0, light = null, fresh = true;
   const lightVote = { x: 0, y: 0 };
   const tracker = new LineTracker(); // the line in the band, combined over frames
-  const memory = new PageMemory(); // the page so far
   const quality = []; // how well the last frames read (share of real words; a miss counts as 0)
   const note = (q) => { quality.push(q); if (quality.length > 12) quality.shift(); };
   const weak = () => quality.length >= 8 && quality.slice().sort((a, b) => a - b)[quality.length >> 1] < 0.35;
-  let lastOk = 0, lastCommit = 0, lineY = null, movedUp = false;
+  let lastOk = 0;
 
   // Hints change only once the same one has been asked for a little while.
   let want = null, wantSince = 0;
@@ -89,7 +87,7 @@ export function openCamera({ onDone }) {
     if (hintEl.textContent !== t) { hintEl.textContent = t; hintEl.dataset.k = k || ''; }
     hintEl.hidden = !t;
   };
-  function close(done = false) {
+  function close() {
     if (closed) return;
     closed = true; clearTimeout(timer);
     if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -98,26 +96,26 @@ export function openCamera({ onDone }) {
     root.remove(); document.body.classList.remove('cam-open');
     document.removeEventListener('keydown', onKey, true);
     if (active === close) active = null;
-    const lines = memory.lines.map((_, i) => memory.text(i)).filter(Boolean);
-    if (done && lines.length) onDone(lines);
   }
-  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(true); } };
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
   document.addEventListener('keydown', onKey, true);
   active = close;
-  $('.cam-close', root).onclick = () => close(true);
+  $('.cam-close', root).onclick = close;
   $('.cam-close', root).focus();
-  $('.cam-clear', root).onclick = () => { memory.clear(); showMemory(); };
-
-  // The page so far, around the line being read: the line before, this line, the line after.
-  function showMemory() {
-    memEl.hidden = !memory.lines.length;
-    if (!memory.lines.length) { memLines.innerHTML = ''; return; }
-    const at = Math.max(0, memory.at), rows = [];
-    for (let i = Math.max(0, at - 1); i <= Math.min(memory.lines.length - 1, at + 1); i++) {
-      rows.push(`<p class="${i === at ? 'now' : ''}">${wordsHTML(memory.text(i)) || '&nbsp;'}</p>`);
-    }
-    memLines.innerHTML = rows.join('');
-  }
+  // Pause holds the picture and reads that very frame once more, so the marks match it exactly.
+  playBtn.onclick = async () => {
+    paused = !paused;
+    playBtn.innerHTML = icon(paused ? 'play' : 'pause', 26);
+    playBtn.setAttribute('aria-label', paused ? 'Play' : 'Pause'); playBtn.title = paused ? 'Play' : 'Pause';
+    clearTimeout(timer);
+    if (paused) { video.pause(); await busy; try { await step(); } catch {} }
+    else { video.play().catch(() => {}); tick(); }
+  };
+  paceBtn.onclick = () => {
+    pace = pace === 'normal' ? 'slow' : 'normal';
+    paceBtn.textContent = pace === 'normal' ? 'Normal speed' : 'Battery saver';
+    paceBtn.setAttribute('aria-pressed', pace === 'slow');
+  };
 
   // Where the video is drawn inside the view (object-fit: cover), and the band in video pixels.
   function layout() {
@@ -139,11 +137,14 @@ export function openCamera({ onDone }) {
   const read = (grey, w, h, opts) => (worker
     ? new Promise((res) => { const id = ++seq; waiting.set(id, res); worker.postMessage({ id, grey, w, h, opts }, [grey.buffer]); })
     : Promise.resolve(readLine(grey, w, h, opts)));
+  let busy = Promise.resolve();
   async function tick() {
-    if (closed) return;
-    try { await step(); } catch (e) { console.warn('camera read', e); }
-    // Straight on to the next frame while reading; slowly (sparing the battery) while there's no braille.
-    if (!closed) timer = setTimeout(tick, performance.now() - lastOk > 1500 ? 300 : 0);
+    if (closed || paused) return;
+    const t0 = performance.now();
+    try { busy = step(); await busy; } catch (e) { console.warn('camera read', e); }
+    // At the chosen pace; slowly (sparing the battery) while there's no braille in view.
+    const gap = performance.now() - lastOk > 1500 ? Math.max(300, PACE[pace]) : PACE[pace];
+    if (!closed && !paused) timer = setTimeout(tick, Math.max(30, gap - (performance.now() - t0)));
   }
   // The band's part of the current video frame, greyscale, at k video pixels per pixel. Kept only in memory.
   function grab(L, k) {
@@ -172,17 +173,11 @@ export function openCamera({ onDone }) {
       lightVote.x = lightVote.x * 0.85 + Math.cos(r.light) * margin; lightVote.y = lightVote.y * 0.85 + Math.sin(r.light) * margin;
       light = Math.hypot(lightVote.x, lightVote.y) > 20 ? Math.atan2(lightVote.y, lightVote.x) : null;
       // Into the band's own pixels, then combined with the frames before.
-      const g = r.geometry, y = g.rowsY[1] / k;
-      // Moving to the next line: which way (so the page memory puts the new line above or below).
-      if (lineY != null && Math.abs(y - lineY) > 0.6 * (g.C / k)) movedUp = y < lineY;
-      lineY = y;
-      const fused = tracker.add(g.cells.map((c) => ({ x: c.x / k, bits: c.bits })), g.C / k, y, L.sw);
+      const g = r.geometry;
+      const fused = tracker.add(g.cells.map((c) => ({ x: c.x / k, bits: c.bits })), g.C / k, g.rowsY[1] / k, L.sw);
       const words = draw(L, g, k, fused);
       const known = words.length ? words.filter((w) => w.known).reduce((a, w) => a + w.to - w.from + 1, 0) / words.reduce((a, w) => a + w.to - w.from + 1, 0) : 0;
       note(known);
-      // A settled reading that is mostly real words goes into the page memory.
-      const settled = fused.frames >= 3 && fused.slots.length >= 4 && fused.slots.every((sl) => sl.sure > 0.7);
-      if (settled && known >= 0.5 && now - lastCommit > 400) { lastCommit = now; memory.add(fused.cells, { up: movedUp }); showMemory(); }
       band.classList.toggle('weak', weak());
       setHint(r.hint === 'level' || r.hint === 'closer' || r.hint === 'farther' ? r.hint : null);
     } else {
@@ -191,7 +186,7 @@ export function openCamera({ onDone }) {
       note(0);
       // Nothing readable for a while (moved away, another page, something else in view): start afresh,
       // forgetting the dot size and light that suited the last view.
-      if (now - lastOk > 1200 && !fresh) { fresh = true; tracker.reset(); clear(); light = null; lightVote.x = lightVote.y = 0; dpSrc = 0; misses = 0; lineY = null; quality.length = 0; }
+      if (now - lastOk > 1200 && !fresh) { fresh = true; tracker.reset(); clear(); light = null; lightVote.x = lightVote.y = 0; dpSrc = 0; misses = 0; quality.length = 0; }
       band.classList.toggle('weak', weak());
       setHint(now - lastOk < 1000 ? null : r.hint || 'look'); // a frame missed while reading needs no advice
     }
@@ -215,9 +210,12 @@ export function openCamera({ onDone }) {
       return { x: L.bx + bx * L.s, y: L.by + by * L.s };
     };
     const words = wordsIn([...fused.cells]);
+    // A word touching the band's edge may go on beyond it: a part of a word, its reading less certain.
+    const C = g.C / k, first = fused.slots[0].x, last = fused.slots[fused.slots.length - 1].x;
+    for (const w of words) w.part = (w.from === 0 && first < 1.3 * C) || (w.to === fused.slots.length - 1 && last + 2.3 * C > L.sw);
     const unknownSlot = new Set();
     for (const w of words) if (!w.known) for (let i = w.from; i <= w.to; i++) unknownSlot.add(i);
-    const accent = getComputedStyle(root).getPropertyValue('--cam-mark').trim() || '#5b9bea';
+    const accent = getComputedStyle(root).getPropertyValue('--cam-mark').trim() || '#5b9bea', amber = '#f0b34a';
     c.lineWidth = 1;
     const rad = Math.max(2, dp * L.s * 0.16);
     fused.slots.forEach((sl, i) => {
@@ -230,15 +228,31 @@ export function openCamera({ onDone }) {
       }
     });
     c.globalAlpha = 1;
-    let html = '';
+    // A bracket over each word's cells, from its first cell to its last: where words begin and end, and
+    // the spaces between them. Blue for whole words, amber for words cut by the band's edge.
+    c.lineWidth = Math.max(2, dp * L.s * 0.12); c.lineCap = 'round';
+    const tops = [];
     for (const w of words) {
-      const a = at(fused.slots[w.from].x, 0, -0.7), b = at(fused.slots[w.to].x, 1, -0.7);
-      const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2, wpx = Math.max(24, b.x - a.x + dp * L.s * 1.2);
-      html += w.known
-        ? `<span class="cam-w" style="left:${cx.toFixed(1)}px;top:${cy.toFixed(1)}px;max-width:${wpx.toFixed(0)}px">${esc(w.text)}</span>`
-        : `<span class="cam-w unk" style="left:${cx.toFixed(1)}px;top:${cy.toFixed(1)}px">${'·'.repeat(Math.min(4, w.to - w.from + 1))}</span>`;
+      const a = at(fused.slots[w.from].x, -0.45, -0.6), b = at(fused.slots[w.to].x, 1.45, -0.6);
+      const a2 = at(fused.slots[w.from].x, -0.45, -0.3), b2 = at(fused.slots[w.to].x, 1.45, -0.3);
+      c.strokeStyle = !w.known ? 'rgba(255,255,255,.45)' : w.part ? amber : accent;
+      c.beginPath(); c.moveTo(a2.x, a2.y); c.lineTo(a.x, a.y); c.lineTo(b.x, b.y); c.lineTo(b2.x, b2.y); c.stroke();
+      tops.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 3 });
     }
-    wordsEl.innerHTML = html;
+    // Each word in full, centred over its bracket; words too close to fit side by side go up a row.
+    wordsEl.innerHTML = words.map((w, i) => {
+      const cls = !w.known ? 'cam-w unk' : w.part ? 'cam-w part' : 'cam-w';
+      const t = w.known ? esc(w.text) : '·'.repeat(Math.min(4, w.to - w.from + 1));
+      return `<span class="${cls}" style="left:${tops[i].x.toFixed(1)}px;top:${tops[i].y.toFixed(1)}px">${t}</span>`;
+    }).join('');
+    const spans = [...wordsEl.children], rowsRight = [];
+    spans.forEach((el, i) => {
+      const half = el.offsetWidth / 2, left = tops[i].x - half;
+      let row = 0;
+      while (rowsRight[row] != null && rowsRight[row] > left - 4) row++;
+      rowsRight[row] = tops[i].x + half;
+      if (row) el.style.top = (tops[i].y - row * (el.offsetHeight + 3)).toFixed(1) + 'px';
+    });
     band.classList.toggle('lock', fused.frames >= 3 && fused.slots.every((sl) => sl.sure > 0.7));
     return words;
   }

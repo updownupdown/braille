@@ -44,8 +44,7 @@ views.translate = (q) => {
   };
   bindRadios($('.tr-dir'), (k, v) => { dir = v; store.set('trDir', v); showDir(); });
   $('#trClear').onclick = () => { if (dotsClear) dotsClear(); };
-  // Lines read with the camera replace the cells, a blank cell between lines.
-  $('#trCam').onclick = () => openCamera({ onDone: (lines) => { if (dotsSet && lines.length) dotsSet(lines.join('⠀')); } });
+  $('#trCam').onclick = () => openCamera();
   const inp = $('#trIn');
   // The box grows with the text (field-sizing in CSS; measured here where that isn't supported).
   const fit = CSS.supports('field-sizing', 'content') ? () => {} : () => { inp.style.height = 'auto'; inp.style.height = inp.scrollHeight + 2 + 'px'; };
