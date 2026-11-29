@@ -51,7 +51,11 @@ if (await page.getAttribute('.cam-play', 'aria-label') !== 'Play' || !/trouble/.
 if (!(await page.$eval('.cam-video', (v) => v.paused))) failures.push('pause did not hold the picture');
 await page.click('.cam-play');
 await page.click('.cam-pace');
-if (await page.getAttribute('.cam-pace', 'aria-pressed') !== 'true') failures.push('battery saver did not switch on');
+if (!(await page.$eval('.cam-pace', (e) => e.checked))) failures.push('battery saver did not switch on');
+// Break up words: off by default (one line per word); on shows each word's signs under it.
+if (await page.$eval('.cam-sg', (e) => getComputedStyle(e).display !== 'none')) failures.push('signs shown before Break up words');
+await page.click('.cam-split'); await page.waitForTimeout(500);
+if (!(await page.$eval('.cam-sg', (e) => getComputedStyle(e).display !== 'none'))) failures.push('Break up words did not show the signs');
 await page.click('.cam-close');
 await page.waitForTimeout(300);
 if (await page.$('.cam')) failures.push('camera view still open after closing');

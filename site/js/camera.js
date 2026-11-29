@@ -1,6 +1,6 @@
 // Translate > Braille to text > Camera: read embossed braille one line at a time with the phone's camera.
 // Frames are read straight from the video into a small canvas in memory and dropped; no photo is ever saved.
-import { LineTracker, readLine } from './camread.js';
+import { LineTracker, mendWord, readLine } from './camread.js';
 import { readBraille } from './readbraille.js';
 import { $, esc, icon } from './core.js';
 
@@ -39,17 +39,30 @@ function kindClass(kind) {
   return 'punct';
 }
 const KIND_COLOUR = { letter: '#1d1a17', contraction: '#2f68a8', punct: '#8a4fbf', indicator: '#94785e', digit: '#13807a', unk: '#8a8178' };
-// Words of a row of cells with the cells they span: [{ from, to, cells, text, known }].
-function wordsIn(cells) {
+// Words of the line's cells with the cells they span: [{ from, to, cells, text, known, toks, mend }]. A word that
+// reads as nothing much is mended with one faint dot when that clearly makes a real word (a poorly embossed
+// dot: "stch" → "much"); mend is then { at: the slot, dot }.
+function wordsIn(slots) {
   const out = [];
   let from = -1;
-  for (let i = 0; i <= cells.length; i++) {
-    const blank = i === cells.length || cells[i] === BLANK;
+  for (let i = 0; i <= slots.length; i++) {
+    const blank = i === slots.length || !slots[i].bits;
     if (!blank && from < 0) from = i;
-    if (blank && from >= 0) { const c = cells.slice(from, i).join(''); out.push({ from, to: i - 1, cells: c, ...wordOf(c) }); from = -1; }
+    if (blank && from >= 0) {
+      let c = slots.slice(from, i).map((sl) => String.fromCharCode(0x2800 + sl.bits)).join(''), mend = null;
+      if (i - from >= 2) {
+        const m = mendCache.get(c + slots.slice(from, i).map((sl) => sl.faint).join());
+        const got = m !== undefined ? m : mendWord(c, slots.slice(from, i).map((sl) => sl.faint || 0));
+        if (m === undefined) { if (mendCache.size > 300) mendCache.clear(); mendCache.set(c + slots.slice(from, i).map((sl) => sl.faint).join(), got); }
+        if (got) { c = got.cells; mend = { at: from + got.at, dot: got.dot }; }
+      }
+      out.push({ from, to: i - 1, cells: c, mend, ...wordOf(c) });
+      from = -1;
+    }
   }
   return out;
 }
+const mendCache = new Map();
 
 // Open the camera view over the page.
 export function openCamera() {
@@ -70,7 +83,10 @@ export function openCamera() {
         <button type="button" class="icon-btn cam-close" aria-label="Close camera">${icon('close', 26)}</button>
       </div>
       <div class="cam-bottom">
-        <button type="button" class="btn small-btn cam-pace" aria-pressed="false" title="Read fewer frames a second to spare the battery">Normal speed</button>
+        <div class="cam-opts">
+          <label class="cam-sw"><input type="checkbox" role="switch" class="cam-pace"> Battery saver</label>
+          <label class="cam-sw"><input type="checkbox" role="switch" class="cam-split"> Break up words</label>
+        </div>
         <button type="button" class="icon-btn cam-play" aria-label="Pause" title="Pause">${icon('pause', 26)}</button>
       </div>
     </div>`;
@@ -131,11 +147,9 @@ export function openCamera() {
     if (paused) { video.pause(); await busy; try { await step(); } catch {} }
     else { video.play().catch(() => {}); tick(); }
   };
-  paceBtn.onclick = () => {
-    pace = pace === 'normal' ? 'slow' : 'normal';
-    paceBtn.textContent = pace === 'normal' ? 'Normal speed' : 'Battery saver';
-    paceBtn.setAttribute('aria-pressed', pace === 'slow');
-  };
+  // Battery saver: fewer frames a second. Break up words: each word's signs on a second line under it.
+  paceBtn.onchange = () => { pace = paceBtn.checked ? 'slow' : 'normal'; };
+  $('.cam-split', root).onchange = (e) => { root.classList.toggle('split', e.target.checked); fontPx = 0; };
 
   // Where the video is drawn inside the view (object-fit: cover), and the band in video pixels.
   function layout() {
@@ -219,8 +233,8 @@ export function openCamera() {
   // bar above the line with each word over its own cells (see below). A dot seen in only some frames is paler;
   // a word cut by the band's edge or found in no dictionary is italic and paler (its dots keep their colours).
   // The line's height and slant are smoothed over frames to keep it steady.
-  let steady = null, fontPx = 16;
-  const FONT = { min: 10, max: 20 };
+  let steady = null, fontPx = 0;
+  const FONT = { min: 9, max: 16 };
   function draw(L, g, k, fused) {
     const dpr = window.devicePixelRatio || 1;
     if (marks.width !== Math.round(L.view.width * dpr) || marks.height !== Math.round(L.view.height * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
@@ -237,7 +251,7 @@ export function openCamera() {
       const bx = x + col * dp * ca - row * dp * sa, by = steady.y + x * ta + col * dp * sa + row * dp * ca;
       return { x: L.bx + bx * L.s, y: L.by + by * L.s };
     };
-    const slots = fused.slots, words = wordsIn([...fused.cells]);
+    const slots = fused.slots, words = wordsIn(slots);
     // A word touching the band's edge may go on beyond it: a part of a word, its reading less certain.
     const C = g.C / k, first = slots[0].x, last = slots[slots.length - 1].x;
     for (const w of words) w.part = (w.from === 0 && first < 1.3 * C) || (w.to === slots.length - 1 && last + 2.3 * C > L.sw);
@@ -252,7 +266,7 @@ export function openCamera() {
         if (!n) { w.signs.push({ from: i, to: i - 1, kind: 'space', text: t.text }); continue; }
         for (let j = 0; j < n; j++) kinds[i + j] = kind;
         let unsure = false;
-        for (let j = 0; j < n; j++) if (slots[i + j].doubt) unsure = true;
+        for (let j = 0; j < n; j++) if (slots[i + j].doubt || (w.mend && w.mend.at === i + j)) unsure = true;
         w.signs.push({ from: i, to: i + n - 1, kind, text: t.text, unsure });
         i += n;
       }
@@ -261,10 +275,11 @@ export function openCamera() {
     // The dots, glowing so their colour shows on light paper and dark alike.
     const rad = Math.max(2.5, dp * L.s * 0.31); // about the size of an embossed dot
     c.shadowColor = 'rgba(255,255,255,.9)'; c.shadowBlur = Math.max(3, rad * 0.9);
+    const mended = new Map(words.filter((w) => w.mend).map((w) => [w.mend.at, w.mend.dot])); // dots added, drawn pale
     slots.forEach((sl, i) => {
       const col = KIND_COLOUR[kinds[i]];
       for (let d = 0; d < 6; d++) {
-        const on = sl.bits >> d & 1, unsure = sl.doubt >> d & 1;
+        const added = mended.get(i) === d, on = (sl.bits >> d & 1) || added, unsure = (sl.doubt >> d & 1) || added;
         if (!on && !unsure) continue;
         const p = at(sl.x, d >= 3 ? 1 : 0, d % 3);
         c.beginPath(); c.arc(p.x, p.y, rad, 0, 7);
@@ -273,10 +288,9 @@ export function openCamera() {
     });
     c.shadowBlur = 0; c.globalAlpha = 1;
     // One white bar along the line, above its dots, cut into a part per word by thin lines at the spaces
-    // between words. Each part has the word in its signs' colours and, under it, the signs one by one in the
-    // same colours. One font size for the whole bar, chosen so every word fits its part; it shrinks at once
-    // when a word needs it and grows back one pixel a frame, so it doesn't flicker. A word that still doesn't
-    // fit at the smallest size gets a smaller size of its own.
+    // between words. Each part has the word in its signs' colours and, with Break up words on, the signs one
+    // by one under it. One font size for the whole bar (up to FONT.max), the largest at which every word fits
+    // its part, set at once each frame; a word that still doesn't fit at the smallest gets a size of its own.
     const signText = (sg) => sg.text || (sg.kind === 'indicator' ? '⇧' : '');
     const wordHTML = (w) => {
       if (!w.known) return esc(w.text && !/^\?+$/.test(w.text) ? w.text : '·'.repeat(Math.min(4, w.to - w.from + 1)));
@@ -288,13 +302,13 @@ export function openCamera() {
     };
     const signsHTML = (w) => (w.known ? w.signs.filter((sg) => sg.kind !== 'space' && signText(sg))
       .map((sg) => `<b class="k-${sg.kind}${sg.unsure ? ' unsure' : ''}">${esc(signText(sg))}</b>`).join('') : '');
-    const ROW = -0.85, cos = Math.cos(steady.a) || 1, cellPx = C * L.s;
+    const size = fontPx || FONT.max, ROW = -0.85, cos = Math.cos(steady.a) || 1, cellPx = C * L.s;
     const o = at(slots[words[0].from].x, -0.5, ROW);
     const along = (p) => (p.x - o.x) / cos;
     const ends = words.map((w) => [along(at(slots[w.from].x, -0.5, ROW)), along(at(slots[w.to].x, 1.5, ROW))]);
     const cuts = ends.map((e, i) => [i ? (ends[i - 1][1] + e[0]) / 2 : e[0] - 0.15 * cellPx, i < ends.length - 1 ? (e[1] + ends[i + 1][0]) / 2 : e[1] + 0.15 * cellPx]);
     const x0 = cuts[0][0], width = cuts[cuts.length - 1][1] - x0;
-    wordsEl.innerHTML = `<div class="cam-bar" style="left:${(o.x + x0 * cos).toFixed(1)}px;top:${(o.y + x0 * Math.sin(steady.a)).toFixed(1)}px;width:${width.toFixed(1)}px;transform:translateY(-100%) rotate(${steady.a.toFixed(4)}rad);font-size:${fontPx}px">`
+    wordsEl.innerHTML = `<div class="cam-bar" style="left:${(o.x + x0 * cos).toFixed(1)}px;top:${(o.y + x0 * Math.sin(steady.a)).toFixed(1)}px;width:${width.toFixed(1)}px;transform:translateY(-100%) rotate(${steady.a.toFixed(4)}rad);font-size:${size}px">`
       + words.map((w, i) => `<div class="cam-part${w.part || !w.known ? ' unsure' : ''}" style="left:${(cuts[i][0] - x0).toFixed(1)}px;width:${(cuts[i][1] - cuts[i][0]).toFixed(1)}px">`
         + `<span class="cam-w">${wordHTML(w)}</span><span class="cam-sg">${signsHTML(w)}</span></div>`).join('') + '</div>';
     const parts = [...wordsEl.querySelectorAll('.cam-part')];
@@ -303,10 +317,10 @@ export function openCamera() {
       const need = Math.max(el.firstChild.scrollWidth, el.lastChild.scrollWidth) + 6;
       return el.clientWidth / need;
     });
-    const want = Math.max(FONT.min, Math.min(FONT.max, Math.floor(fontPx * Math.min(...ratio))));
-    const next = want < fontPx ? want : want >= fontPx + 2 ? fontPx + 1 : fontPx;
-    if (next !== fontPx) { wordsEl.firstChild.style.fontSize = next + 'px'; }
-    parts.forEach((el, i) => { const fit = fontPx * ratio[i]; if (fit < next) el.style.fontSize = Math.max(7, Math.floor(fit)) + 'px'; });
+    // Text width scales with the font size, so the size that fits follows from this one measure, at once.
+    const next = Math.max(FONT.min, Math.min(FONT.max, Math.floor(size * Math.min(...ratio))));
+    if (next !== size) wordsEl.firstChild.style.fontSize = next + 'px';
+    parts.forEach((el, i) => { const fit = size * ratio[i]; if (fit < next) el.style.fontSize = Math.max(7, Math.floor(fit)) + 'px'; });
     fontPx = next;
     return words;
   }
