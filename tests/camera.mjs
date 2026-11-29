@@ -35,8 +35,12 @@ await page.click('#trCam');
 let text = '';
 for (let i = 0; i < 60 && !/trouble/.test(text); i++) { await page.waitForTimeout(250); text = (await page.$$eval('.cam-w', (els) => els.map((e) => e.textContent))).join(' '); }
 if (!/trouble/.test(text)) failures.push(`camera words "${text}", expected "trouble"`);
-// Words are shown whole, never cut short.
-if (await page.$$eval('.cam-w', (els) => els.some((e) => e.textContent.includes('…') || e.scrollWidth > e.clientWidth + 1))) failures.push('a word label is cut short');
+// Words are shown whole, never cut short ("…" only marks a word going on past the band's edge).
+if (await page.$$eval('.cam-w', (els) => els.some((e) => e.textContent.replace(/^…|…$/g, '').includes('…') || e.scrollWidth > e.clientWidth + 1))) failures.push('a word label is cut short');
+// Each sign has a coloured chip, and the corners have closed around the line.
+const chips = await page.$$eval('.cam-s', (els) => els.map((e) => e.className));
+if (!chips.length || !chips.some((c) => /k-contraction/.test(c)) || !chips.some((c) => /k-letter/.test(c))) failures.push(`sign chips: ${chips.join(', ')}`);
+if (!(await page.$eval('.cam-band', (b) => b.classList.contains('found')))) failures.push('the band did not close around the line');
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
 // Pause holds the picture and its reading; Play goes on.
 await page.click('.cam-play');
