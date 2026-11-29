@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { LineTracker, readLine, wordsOf } from '../site/js/camread.js';
+import { LineTracker, mendWord, readLine, wordsOf } from '../site/js/camread.js';
 
 // Binary greyscale PGM (P5) → { w, h, data }.
 function pgm(name) {
@@ -88,3 +88,19 @@ test('a scene without braille is not read', () => {
   }
 });
 
+
+test('a faint dot mends a word only when it clearly makes a real one', () => {
+  // "much" with dot 1 of m too faint to count reads "stch"; the faint dot mends it.
+  assert.equal(mendWord('⠌⠡', [1, 0])?.reading.text, 'much');
+  assert.equal(mendWord('⠌⠡', [0, 0]), null); // no sign of a dot: "much", "such" and "arch" all fit, so no guess
+  assert.equal(mendWord('⠍⠡', [0, 1]), null); // a real word is left alone
+  assert.equal(mendWord('⠦⠠⠕⠑', [0, 0, 0, 2])?.reading.text, '“Oh');
+});
+
+test('the line tracker reports dot positions that often look faint', () => {
+  const t = new LineTracker();
+  for (let i = 0; i < 6; i++) t.add([{ x: 10, bits: 12, faint: 1 }, { x: 40, bits: 33, faint: 0 }], 30, 20, 200);
+  const r = t.result();
+  assert.equal(r.slots[0].faint, 1);
+  assert.equal(r.slots[1].faint, 0);
+});

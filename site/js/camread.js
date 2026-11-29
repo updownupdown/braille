@@ -8,6 +8,10 @@
 import { readBraille } from './readbraille.js';
 
 const BLANK = '⠀';
+// A dot position read above this share of the dot threshold, but below it, is a faint dot: maybe a poorly
+// embossed one. It never counts as a dot, but can settle which word was meant.
+let FAINT = 0.5;
+export const setFaint = (f) => { FAINT = f; };
 
 // Blur with a Gaussian of sigma s (separable; edges repeat the last pixel).
 function gauss(src, w, h, s) {
@@ -226,14 +230,15 @@ function readLineAt(Q, L, a, dp, W, at, G) {
     const k0 = Math.min(...ks), k1 = Math.max(...ks);
     cells = [];
     for (let k = k0; k <= k1; k++) {
-      let bits = 0;
+      let bits = 0, faint = 0;
       for (let ci = 0; ci < 2; ci++) for (let ri = 0; ri < 3; ri++) {
         const x = unwarp(x0 + k * C + ci * dx), y = L[ri];
         let v = -Infinity;
         for (const dx of [-j, 0, j]) for (const dy of [-j, 0, j]) { const p = unrot(x + dx, y + dy, a); v = Math.max(v, at(p.x, p.y)); }
         if (v > T) bits |= 1 << (ri + 3 * ci);
+        else if (v > T * FAINT) faint |= 1 << (ri + 3 * ci); // some sign of a dot, too weak to count
       }
-      cells.push({ k, bits });
+      cells.push({ k, bits, faint });
     }
   }
   // A cell cut by the edge of the picture would be misread: leave it (and any blank cells beside it) out.
@@ -356,7 +361,7 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
     // Where each cell sits, for drawing: its top-left dot and the line's tilt.
     out.geometry = {
       angle: L.angle, dp: L.dp * s, C: L.C * s,
-      cells: L.cells.map((c) => { const p = unrot(L.xAt(c.k), L.rows[0], L.angle); return { x: p.x * s, y: p.y * s, bits: c.bits }; }),
+      cells: L.cells.map((c) => { const p = unrot(L.xAt(c.k), L.rows[0], L.angle); return { x: p.x * s, y: p.y * s, bits: c.bits, faint: c.faint || 0 }; }),
       rowsY: L.rows.map((y) => y * s),
     };
     out.cells = uni(L.cells);
@@ -424,28 +429,31 @@ export class LineTracker {
     const lo = cells[0].x - C / 2, hi = cells[cells.length - 1].x + C / 2, used = new Set();
     for (const c of cells) {
       let s = this.slots.find((t) => !used.has(t) && Math.abs(t.x - c.x) < C / 3);
-      if (!s) { s = { x: c.x, votes: [0, 0, 0, 0, 0, 0], seen: 0 }; this.slots.push(s); }
+      if (!s) { s = { x: c.x, votes: [0, 0, 0, 0, 0, 0], faint: [0, 0, 0, 0, 0, 0], seen: 0 }; this.slots.push(s); }
       used.add(s);
-      for (let j = 0; j < 6; j++) s.votes[j] = s.votes[j] * k + (c.bits >> j & 1);
+      for (let j = 0; j < 6; j++) { s.votes[j] = s.votes[j] * k + (c.bits >> j & 1); s.faint[j] = s.faint[j] * k + ((c.faint || 0) >> j & 1); }
       s.seen = s.seen * k + 1;
       s.x = s.x * 0.6 + c.x * 0.4;
     }
     // A slot in view that this frame saw nothing at (between its cells) counts as blank; slots far out of view go.
-    for (const s of this.slots) if (!used.has(s) && s.x > lo && s.x < hi) { s.votes = s.votes.map((v) => v * k); s.seen = s.seen * k + 1; }
+    for (const s of this.slots) if (!used.has(s) && s.x > lo && s.x < hi) { s.votes = s.votes.map((v) => v * k); s.faint = s.faint.map((v) => v * k); s.seen = s.seen * k + 1; }
     this.slots = this.slots.filter((s) => s.x > -C && s.x < width + C && s.seen > 0.3).sort((a, b) => a.x - b.x);
     this.frames++;
     return this.result();
   }
   bitsOf(s) { let b = 0; for (let j = 0; j < 6; j++) if (s.votes[j] > s.seen * 0.5) b |= 1 << j; return b; }
   // { cells: braille string, slots: [{ x, bits, sure, doubt }] } — sure is how settled the cell's dots are
-  // (0.5–1); doubt has a bit for each dot seen in only some of the recent frames.
+  // (0.5–1); doubt has a bit for each dot seen in only some of the recent frames; faint (see result).
   result() {
     const slots = this.slots.map((s) => {
       const bits = this.bitsOf(s);
       const sure = s.votes.reduce((a, v) => a + Math.max(v, s.seen - v) / s.seen, 0) / 6;
       let doubt = 0;
       if (s.seen > 2) for (let j = 0; j < 6; j++) { const f = s.votes[j] / s.seen; if (f > 0.3 && f < 0.7) doubt |= 1 << j; }
-      return { x: s.x, bits, sure, doubt, seen: s.seen };
+      // Faint: a dot position that often showed some sign of a dot without being read as one.
+      let faint = 0;
+      for (let j = 0; j < 6; j++) if (!(bits >> j & 1) && (s.faint[j] + s.votes[j]) > s.seen * 0.4) faint |= 1 << j;
+      return { x: s.x, bits, sure, doubt, faint, seen: s.seen };
     });
     while (slots.length && !slots[0].bits) slots.shift();
     while (slots.length && !slots[slots.length - 1].bits) slots.pop();
@@ -453,3 +461,26 @@ export class LineTracker {
   }
 }
 
+
+/**
+ * A word that reads as nothing much, mended with one poorly embossed dot: of the faint dots (bit masks, one per
+ * cell) that would turn it into a real word, the best one, when it clearly beats the rest. Only dots are added,
+ * never taken away, and only where the picture showed some sign of one. Returns { cells, at, dot, reading } or null.
+ */
+export function mendWord(cells, faint) {
+  const top = readBraille(cells)[0];
+  if (top && top.score >= 8) return null;
+  const cs = [...cells], cand = [];
+  cs.forEach((ch, i) => {
+    const b = ch.charCodeAt(0) - 0x2800, f = faint[i] || 0;
+    for (let d = 0; d < 6; d++) {
+      if (!(f >> d & 1) || (b >> d & 1)) continue;
+      const c2 = cs.slice(); c2[i] = String.fromCharCode(0x2800 + (b | 1 << d));
+      const r = readBraille(c2.join(''))[0];
+      if (r && r.score >= 16) cand.push({ cells: c2.join(''), at: i, dot: d, reading: r });
+    }
+  });
+  if (!cand.length) return null;
+  cand.sort((a, b) => b.reading.score - a.reading.score);
+  return cand[1] && cand[0].reading.score - cand[1].reading.score < 4 ? null : cand[0];
+}
