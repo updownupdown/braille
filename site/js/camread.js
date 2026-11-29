@@ -437,12 +437,15 @@ export class LineTracker {
     return this.result();
   }
   bitsOf(s) { let b = 0; for (let j = 0; j < 6; j++) if (s.votes[j] > s.seen * 0.5) b |= 1 << j; return b; }
-  // { cells: braille string, slots: [{ x, bits, sure }] } — sure is how settled the cell's dots are (0.5–1).
+  // { cells: braille string, slots: [{ x, bits, sure, doubt }] } — sure is how settled the cell's dots are
+  // (0.5–1); doubt has a bit for each dot seen in only some of the recent frames.
   result() {
     const slots = this.slots.map((s) => {
       const bits = this.bitsOf(s);
       const sure = s.votes.reduce((a, v) => a + Math.max(v, s.seen - v) / s.seen, 0) / 6;
-      return { x: s.x, bits, sure, seen: s.seen };
+      let doubt = 0;
+      if (s.seen > 2) for (let j = 0; j < 6; j++) { const f = s.votes[j] / s.seen; if (f > 0.3 && f < 0.7) doubt |= 1 << j; }
+      return { x: s.x, bits, sure, doubt, seen: s.seen };
     });
     while (slots.length && !slots[0].bits) slots.shift();
     while (slots.length && !slots[slots.length - 1].bits) slots.pop();
