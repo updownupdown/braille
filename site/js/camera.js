@@ -149,7 +149,7 @@ export function openCamera() {
   };
   // Battery saver: fewer frames a second. Break up words: each word's signs on a second line under it.
   paceBtn.onchange = () => { pace = paceBtn.checked ? 'slow' : 'normal'; };
-  $('.cam-split', root).onchange = (e) => { root.classList.toggle('split', e.target.checked); fontPx = 0; };
+  $('.cam-split', root).onchange = (e) => root.classList.toggle('split', e.target.checked);
 
   // Where the video is drawn inside the view (object-fit: cover), and the band in video pixels.
   function layout() {
@@ -208,7 +208,7 @@ export function openCamera() {
       light = Math.hypot(lightVote.x, lightVote.y) > 20 ? Math.atan2(lightVote.y, lightVote.x) : null;
       // Into the band's own pixels, then combined with the frames before.
       const g = r.geometry;
-      const fused = tracker.add(g.cells.map((c) => ({ x: c.x / k, bits: c.bits })), g.C / k, g.rowsY[1] / k, L.sw);
+      const fused = tracker.add(g.cells.map((c) => ({ x: c.x / k, bits: c.bits, faint: c.faint })), g.C / k, g.rowsY[1] / k, L.sw, r.reading?.eng ?? null);
       const words = draw(L, g, k, fused);
       const known = words.length ? words.filter((w) => w.known).reduce((a, w) => a + w.to - w.from + 1, 0) / words.reduce((a, w) => a + w.to - w.from + 1, 0) : 0;
       note(known);
@@ -233,9 +233,12 @@ export function openCamera() {
   // bar above the line with each word over its own cells (see below). A dot seen in only some frames is paler;
   // a word cut by the band's edge or found in no dictionary is italic and paler (its dots keep their colours).
   // The line's height and slant are smoothed over frames to keep it steady.
-  let steady = null, fontPx = 0;
+  let steady = null, shown = [];
   const FONT = { min: 9, max: 16 };
   function draw(L, g, k, fused) {
+    // A line just started afresh is shown once a second frame agrees: a single odd frame (the dot columns
+    // paired into cells wrongly, say) then never shows.
+    if (fused.frames < 2 && fused.slots.length) return shown;
     const dpr = window.devicePixelRatio || 1;
     if (marks.width !== Math.round(L.view.width * dpr) || marks.height !== Math.round(L.view.height * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
     const c = marks.getContext('2d');
@@ -243,8 +246,8 @@ export function openCamera() {
     if (!fused.slots.length || !g.cells.length) { wordsEl.innerHTML = ''; band.classList.remove('lock'); steady = null; return []; }
     // Where the line crosses the band's left edge, its slant and dot spacing, smoothed unless the line jumped.
     const dpNow = g.dp / k, yNow = g.cells[0].y / k - (g.cells[0].x / k) * Math.tan(g.angle);
-    if (!steady || Math.abs(yNow - steady.y) > dpNow || fused.frames < 2) steady = { y: yNow, a: g.angle, dp: dpNow };
-    else { steady.y = 0.6 * steady.y + 0.4 * yNow; steady.a = 0.6 * steady.a + 0.4 * g.angle; steady.dp = 0.7 * steady.dp + 0.3 * dpNow; }
+    if (!steady || Math.abs(yNow - steady.y) > dpNow || fused.frames < 2) steady = { y: yNow, a: g.angle, dp: dpNow, C: g.C / k };
+    else { steady.y = 0.6 * steady.y + 0.4 * yNow; steady.a = 0.6 * steady.a + 0.4 * g.angle; steady.dp = 0.7 * steady.dp + 0.3 * dpNow; steady.C = 0.85 * steady.C + 0.15 * g.C / k; }
     const ca = Math.cos(steady.a), sa = Math.sin(steady.a), ta = Math.tan(steady.a), dp = steady.dp;
     // A point of a cell whose left column is at x along the line (band pixels) → the screen.
     const at = (x, col, row) => {
@@ -273,8 +276,8 @@ export function openCamera() {
     }
     band.classList.toggle('lock', fused.frames >= 3 && slots.every((sl) => sl.sure > 0.7));
     // The dots, glowing so their colour shows on light paper and dark alike.
-    const rad = Math.max(2.5, dp * L.s * 0.31); // about the size of an embossed dot
-    c.shadowColor = 'rgba(255,255,255,.9)'; c.shadowBlur = Math.max(3, rad * 0.9);
+    const rad = Math.max(1, dp * L.s * 0.3); // an embossed dot: 1.44 mm across, 2.34–2.5 mm apart
+    c.shadowColor = 'rgba(255,255,255,.9)'; c.shadowBlur = Math.max(1, rad * 0.7);
     const mended = new Map(words.filter((w) => w.mend).map((w) => [w.mend.at, w.mend.dot])); // dots added, drawn pale
     slots.forEach((sl, i) => {
       const col = KIND_COLOUR[kinds[i]];
@@ -288,9 +291,10 @@ export function openCamera() {
     });
     c.shadowBlur = 0; c.globalAlpha = 1;
     // One white bar along the line, above its dots, cut into a part per word by thin lines at the spaces
-    // between words. Each part has the word in its signs' colours and, with Break up words on, the signs one
-    // by one under it. One font size for the whole bar (up to FONT.max), the largest at which every word fits
-    // its part, set at once each frame; a word that still doesn't fit at the smallest gets a size of its own.
+    // between words. A part shows the word in its signs' colours or, with Break up words on, each sign's print
+    // over its own cells. One line either way. The font size follows the cell spacing (smoothed, so it holds
+    // steady); text too wide for its room is narrowed (down to 60%) and only then made smaller.
+    const split = root.classList.contains('split');
     const signText = (sg) => sg.text || (sg.kind === 'indicator' ? '⇧' : '');
     const wordHTML = (w) => {
       if (!w.known) return esc(w.text && !/^\?+$/.test(w.text) ? w.text : '·'.repeat(Math.min(4, w.to - w.from + 1)));
@@ -300,28 +304,39 @@ export function openCamera() {
         : esc(w.text);
       return w.part ? (w.from === 0 ? '…' + body : body + '…') : body;
     };
-    const signsHTML = (w) => (w.known ? w.signs.filter((sg) => sg.kind !== 'space' && signText(sg))
-      .map((sg) => `<b class="k-${sg.kind}${sg.unsure ? ' unsure' : ''}">${esc(signText(sg))}</b>`).join('') : '');
-    const size = fontPx || FONT.max, ROW = -0.85, cos = Math.cos(steady.a) || 1, cellPx = C * L.s;
+    const ROW = -0.85, cos = Math.cos(steady.a) || 1, cellPx = steady.C * L.s;
+    const size = Math.max(FONT.min, Math.min(FONT.max, Math.round(cellPx * 0.6)));
     const o = at(slots[words[0].from].x, -0.5, ROW);
     const along = (p) => (p.x - o.x) / cos;
     const ends = words.map((w) => [along(at(slots[w.from].x, -0.5, ROW)), along(at(slots[w.to].x, 1.5, ROW))]);
     const cuts = ends.map((e, i) => [i ? (ends[i - 1][1] + e[0]) / 2 : e[0] - 0.15 * cellPx, i < ends.length - 1 ? (e[1] + ends[i + 1][0]) / 2 : e[1] + 0.15 * cellPx]);
     const x0 = cuts[0][0], width = cuts[cuts.length - 1][1] - x0;
+    // Break up words: each sign centred over its cells, with the room from the middle of the gap before it to the
+    // middle of the gap after it (the word's edges at the ends).
+    const signsHTML = (w, i) => {
+      if (!w.known) return `<span class="cam-l" style="left:50%">${wordHTML(w)}</span>`;
+      const sgs = w.signs.filter((sg) => sg.kind !== 'space' && signText(sg));
+      const mid = sgs.map((sg) => (along(at(slots[sg.from].x, 0.5, ROW)) + along(at(slots[sg.to].x, 0.5, ROW))) / 2 - cuts[i][0]);
+      return sgs.map((sg, j) => {
+        const lo = j ? (mid[j - 1] + mid[j]) / 2 : 0, hi = j < sgs.length - 1 ? (mid[j] + mid[j + 1]) / 2 : cuts[i][1] - cuts[i][0];
+        return `<span class="cam-l k-${sg.kind}${sg.unsure ? ' unsure' : ''}" data-room="${(2 * Math.min(mid[j] - lo, hi - mid[j])).toFixed(1)}" style="left:${mid[j].toFixed(1)}px">${esc(signText(sg))}</span>`;
+      }).join('');
+    };
     wordsEl.innerHTML = `<div class="cam-bar" style="left:${(o.x + x0 * cos).toFixed(1)}px;top:${(o.y + x0 * Math.sin(steady.a)).toFixed(1)}px;width:${width.toFixed(1)}px;transform:translateY(-100%) rotate(${steady.a.toFixed(4)}rad);font-size:${size}px">`
       + words.map((w, i) => `<div class="cam-part${w.part || !w.known ? ' unsure' : ''}" style="left:${(cuts[i][0] - x0).toFixed(1)}px;width:${(cuts[i][1] - cuts[i][0]).toFixed(1)}px">`
-        + `<span class="cam-w">${wordHTML(w)}</span><span class="cam-sg">${signsHTML(w)}</span></div>`).join('') + '</div>';
-    const parts = [...wordsEl.querySelectorAll('.cam-part')];
-    // How much room each word has against how much it needs at the current size.
-    const ratio = parts.map((el) => {
-      const need = Math.max(el.firstChild.scrollWidth, el.lastChild.scrollWidth) + 6;
-      return el.clientWidth / need;
-    });
-    // Text width scales with the font size, so the size that fits follows from this one measure, at once.
-    const next = Math.max(FONT.min, Math.min(FONT.max, Math.floor(size * Math.min(...ratio))));
-    if (next !== size) wordsEl.firstChild.style.fontSize = next + 'px';
-    parts.forEach((el, i) => { const fit = size * ratio[i]; if (fit < next) el.style.fontSize = Math.max(7, Math.floor(fit)) + 'px'; });
-    fontPx = next;
+        + (split ? signsHTML(w, i) : `<span class="cam-w">${wordHTML(w)}</span>`) + '</div>').join('') + '</div>';
+    // Narrow, then shrink, whatever doesn't fit its room.
+    const fit = (el, room, centred) => {
+      const need = el.scrollWidth;
+      if (need <= room) return;
+      let sx = room / need, fs = size;
+      if (sx < 0.6) { fs = Math.max(6, size * sx / 0.6); sx = 0.6; }
+      if (fs !== size) el.style.fontSize = fs.toFixed(1) + 'px';
+      el.style.transform = `${centred ? 'translateX(-50%) ' : ''}scaleX(${sx.toFixed(3)})`;
+    };
+    if (split) wordsEl.querySelectorAll('.cam-l').forEach((el) => fit(el, el.dataset.room ? +el.dataset.room - 2 : el.parentNode.clientWidth - 6, true));
+    else wordsEl.querySelectorAll('.cam-w').forEach((el) => fit(el, el.parentNode.clientWidth - 6, false));
+    shown = words;
     return words;
   }
 

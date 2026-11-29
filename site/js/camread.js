@@ -398,9 +398,10 @@ export function wordsOf(cells, reading) {
 // was seen in most recent frames. Positions are along the line, in the band's pixels.
 export class LineTracker {
   constructor({ keep = 0.75 } = {}) { this.keep = keep; this.reset(); }
-  reset() { this.slots = []; this.C = 0; this.y = 0; this.bad = 0; this.frames = 0; }
-  // cells: [{ x, bits }] left to right (x of the cell's left column); C: cell spacing; y: the line's middle row.
-  add(cells, C, y, width = Infinity) {
+  reset() { this.slots = []; this.C = 0; this.y = 0; this.bad = 0; this.frames = 0; this.q = -1; }
+  // cells: [{ x, bits }] left to right (x of the cell's left column); C: cell spacing; y: the line's middle row;
+  // q: how well this frame reads on its own (share of real words, -1 to 1), when known.
+  add(cells, C, y, width = Infinity, q = null) {
     if (!cells.length) return this.result();
     const k = this.keep;
     if (!this.slots.length || Math.abs(y - this.y) > C * 0.6 || Math.abs(C - this.C) > this.C * 0.15) this.reset();
@@ -421,9 +422,12 @@ export class LineTracker {
         const sc = n ? agree / n : 0;
         if (sc > best.s) best = { s: sc, o };
       }
-      if (best.s < 0.5) { if (++this.bad >= 3) this.reset(); else return this.result(); }
+      // A frame that doesn't match: usually a bad frame, kept out. But when it reads clearly better than what
+      // is held (the held one paired the dot columns into cells wrongly, say), start again from it.
+      if (best.s < 0.5) { if (++this.bad >= 3 || (q != null && q > this.q + 0.4)) this.reset(); else return this.result(); }
       else { this.bad = 0; for (const s of this.slots) s.x += best.o; }
     }
+    if (q != null) this.q = this.q < -0.99 ? q : this.q * 0.7 + q * 0.3;
     this.C = this.C ? this.C * 0.7 + C * 0.3 : C;
     this.y = this.y ? this.y * 0.7 + y * 0.3 : y;
     const lo = cells[0].x - C / 2, hi = cells[cells.length - 1].x + C / 2, used = new Set();
