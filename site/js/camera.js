@@ -9,7 +9,7 @@ const LIVE = { work: WORK, warps: [0, -0.08, 0.08] };
 const BLANK = '⠀';
 // Time between frames (ms): normal, and slow to spare the battery.
 const PACE = { normal: 90, slow: 400 };
-// Short, steady words; the corners' colour says the rest (white: looking, amber: hard to read, blue: reading).
+// Short, steady words; the band's corners say the rest (white: looking, amber: hard to read, blue: reading).
 const HINTS = {
   look: 'Point at a line of braille',
   light: 'Light from the side',
@@ -23,7 +23,8 @@ let active = null; // the open camera view's close function
 
 // One word's reading: { text, known, toks } (known false when part of it reads as nothing).
 function wordOf(cells) {
-  const r = readBraille(cells)[0];
+  // A stray dot 4 before a letter reads as an accented letter (⠈⠥ "ü"); prefer any reading without one.
+  const all = readBraille(cells), r = all.find((x) => !x.toks?.some((t) => /accented/.test(t.kind))) || all[0];
   const known = !!r && !r.toks?.some((t) => t.kind === 'unknown') && !/\?/.test(r.text.replace(/[“”"'’]/g, ''));
   return { text: r ? r.text : '', known, toks: (r?.toks || []).filter((t) => t.cells) };
 }
@@ -92,7 +93,6 @@ export function openCamera() {
   const note = (q) => { quality.push(q); if (quality.length > 12) quality.shift(); };
   const weak = () => quality.length >= 8 && quality.slice().sort((a, b) => a - b)[quality.length >> 1] < 0.35;
   let lastOk = 0;
-  const accent = () => getComputedStyle(root).getPropertyValue('--cam-mark').trim() || '#6aa8f0';
 
   // Hints change only once the same one has been asked for a little while.
   let want = null, wantSince = 0;
@@ -210,23 +210,28 @@ export function openCamera() {
   }
   function clear() {
     const c = marks.getContext('2d'); c.clearRect(0, 0, marks.width, marks.height);
-    wordsEl.innerHTML = ''; band.classList.remove('lock', 'weak', 'found');
+    wordsEl.innerHTML = ''; band.classList.remove('lock', 'weak'); steady = null;
   }
-  // The line as read: each dot glowing in its sign's colour, a chip over each sign, and each word above its
-  // signs, all from the combined reading and placed along the line as this frame found it. A dot seen in only
-  // some frames is a dashed ring and its chip an outline; a word cut by the band's edge or found in no
-  // dictionary has an italic grey label (its cells keep their colours). A box with viewfinder corners
-  // closes around the cells being read.
+  // The line as read: each dot glowing in its sign's colour, and one card per word above its cells, with the
+  // word on top and a strip under it cut into a coloured segment for each sign, lined up with the sign's cells.
+  // A card never moves to another row, so words don't jump. A dot seen in only some frames is a dashed ring and
+  // its segment an outline; a word cut by the band's edge or found in no dictionary is italic grey on its card
+  // (its cells keep their colours). The line's height and slant are smoothed over frames to keep it steady.
+  let steady = null;
   function draw(L, g, k, fused) {
     const dpr = window.devicePixelRatio || 1;
     if (marks.width !== Math.round(L.view.width * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
     const c = marks.getContext('2d');
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, L.view.width, L.view.height);
-    if (!fused.slots.length || !g.cells.length) { wordsEl.innerHTML = ''; band.classList.remove('found', 'lock'); return []; }
-    const ca = Math.cos(g.angle), sa = Math.sin(g.angle), dp = g.dp / k, x0 = g.cells[0].x / k, y0 = g.cells[0].y / k;
+    if (!fused.slots.length || !g.cells.length) { wordsEl.innerHTML = ''; band.classList.remove('lock'); steady = null; return []; }
+    // Where the line crosses the band's left edge, its slant and dot spacing, smoothed unless the line jumped.
+    const dpNow = g.dp / k, yNow = g.cells[0].y / k - (g.cells[0].x / k) * Math.tan(g.angle);
+    if (!steady || Math.abs(yNow - steady.y) > dpNow || fused.frames < 2) steady = { y: yNow, a: g.angle, dp: dpNow };
+    else { steady.y = 0.6 * steady.y + 0.4 * yNow; steady.a = 0.6 * steady.a + 0.4 * g.angle; steady.dp = 0.7 * steady.dp + 0.3 * dpNow; }
+    const ca = Math.cos(steady.a), sa = Math.sin(steady.a), ta = Math.tan(steady.a), dp = steady.dp;
     // A point of a cell whose left column is at x along the line (band pixels) → the screen.
     const at = (x, col, row) => {
-      const bx = x + col * dp * ca - row * dp * sa, by = y0 + (x - x0) * Math.tan(g.angle) + col * dp * sa + row * dp * ca;
+      const bx = x + col * dp * ca - row * dp * sa, by = steady.y + x * ta + col * dp * sa + row * dp * ca;
       return { x: L.bx + bx * L.s, y: L.by + by * L.s };
     };
     const slots = fused.slots, words = wordsIn([...fused.cells]);
@@ -234,36 +239,19 @@ export function openCamera() {
     const C = g.C / k, first = slots[0].x, last = slots[slots.length - 1].x;
     for (const w of words) w.part = (w.from === 0 && first < 1.3 * C) || (w.to === slots.length - 1 && last + 2.3 * C > L.sw);
     // Each cell's sign: its colour, and where each sign starts and how many cells it spans.
-    const kinds = slots.map(() => 'unk'), signs = [];
+    const kinds = slots.map(() => 'unk');
     for (const w of words) {
+      w.signs = [];
       let i = w.from;
-      if (!w.known) { for (; i <= w.to; i++) signs.push({ from: i, to: i, kind: 'unk', text: '' }); continue; }
+      if (!w.known) { for (; i <= w.to; i++) w.signs.push({ from: i, to: i, kind: 'unk', text: '' }); continue; }
       for (const t of w.toks) {
         const n = [...t.cells].length, kind = kindClass(t.kind);
         for (let j = 0; j < n; j++) kinds[i + j] = kind;
-        signs.push({ from: i, to: i + n - 1, kind, text: t.text.trim() || (kind === 'indicator' ? '⇧' : '·') });
+        w.signs.push({ from: i, to: i + n - 1, kind, text: t.text.trim() || (kind === 'indicator' ? '⇧' : '·') });
         i += n;
       }
     }
-    // The box around the cells being read, its corners coloured by how the reading is going.
-    const lock = fused.frames >= 3 && slots.every((sl) => sl.sure > 0.7);
-    band.classList.add('found'); band.classList.toggle('lock', lock);
-    const corner = lock ? accent() : weak() ? '#f0b34a' : 'rgba(255,255,255,.92)';
-    // Kept inside the band, so a word running past its edge doesn't push the corners off it.
-    const p0 = at(first, -0.8, -0.8), m = 3;
-    const bx0 = Math.max(p0.x, L.bx + m), by0 = Math.max(p0.y, L.by + m);
-    const w = Math.min(p0.x + (last - first + 2.6 * dp) * L.s, L.bx + L.bw - m) - bx0, h = Math.min(p0.y + 3.6 * dp * L.s, L.by + L.bh - m) - by0;
-    const arm = Math.min(22, w / 4, h / 2);
-    c.save(); c.beginPath(); c.rect(L.bx, L.by, L.bw, L.bh); c.clip();
-    c.translate(bx0, by0); c.rotate(g.angle);
-    c.fillStyle = 'rgba(13,11,10,.16)'; c.beginPath(); c.rect(-L.bw * 2, -L.bh * 2, L.bw * 4, L.bh * 4); c.rect(w, 0, -w, h); c.fill('evenodd');
-    c.restore();
-    c.save(); c.translate(bx0, by0); c.rotate(g.angle);
-    c.strokeStyle = corner; c.lineWidth = 3.5; c.lineCap = 'round'; c.lineJoin = 'round';
-    for (const [x, y, sx, sy] of [[0, 0, 1, 1], [w, 0, -1, 1], [0, h, 1, -1], [w, h, -1, -1]]) {
-      c.beginPath(); c.moveTo(x + sx * arm, y); c.lineTo(x, y); c.lineTo(x, y + sy * arm); c.stroke();
-    }
-    c.restore();
+    band.classList.toggle('lock', fused.frames >= 3 && slots.every((sl) => sl.sure > 0.7));
     // The dots, glowing so their colour shows on light paper and dark alike.
     const rad = Math.max(2.5, dp * L.s * 0.27);
     c.shadowColor = 'rgba(255,255,255,.9)'; c.shadowBlur = Math.max(3, rad * 0.9);
@@ -279,32 +267,22 @@ export function openCamera() {
       }
     });
     c.shadowBlur = 0;
-    // Chips over each sign; chips that would overlap go up a row. Then each word, above all the chips.
-    const chipHTML = signs.map((sg) => {
-      const sl = slots[sg.from], unsure = sg.from === sg.to && sl.doubt;
-      const alt = unsure ? otherReading(sl.bits, sl.doubt) : '';
-      const t = unsure ? sg.text + (alt && alt !== sg.text ? '/' + alt : '') + '?' : sg.text;
-      return `<span class="cam-s k-${sg.kind}${unsure ? ' unsure' : ''}">${esc(t)}</span>`;
-    }).join('');
+    // The cards: the strip is exactly as wide as the word's cells; the card grows if the word is wider.
     const label = (w) => !w.known ? (w.text && !/^\?+$/.test(w.text) ? w.text : '·'.repeat(Math.min(4, w.to - w.from + 1)))
       : w.part ? (w.from === 0 ? '…' + w.text : w.text + '…') : w.text;
-    wordsEl.innerHTML = chipHTML + words.map((w) => `<span class="cam-w${w.part || !w.known ? ' unsure' : ''}">${esc(label(w))}</span>`).join('');
-    const els = [...wordsEl.children], chips = els.slice(0, signs.length), labels = els.slice(signs.length);
-    const stack = (items, gap) => {
-      const right = [];
-      return items.map(({ el, x }) => {
-        const half = el.offsetWidth / 2; let row = 0;
-        while (right[row] != null && right[row] > x - half - gap) row++;
-        right[row] = x + half; return row;
-      });
-    };
-    const chipAt = signs.map((sg) => { const a = at(slots[sg.from].x, -0.3, -0.55), b = at(slots[sg.to].x, 1.3, -0.55); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; });
-    const chipRows = stack(chips.map((el, i) => ({ el, x: chipAt[i].x })), 2);
-    const chipH = chips.length ? chips[0].offsetHeight + 2 : 0, nChipRows = chips.length ? Math.max(...chipRows) + 1 : 0;
-    chips.forEach((el, i) => { el.style.left = chipAt[i].x.toFixed(1) + 'px'; el.style.top = (chipAt[i].y - chipRows[i] * chipH).toFixed(1) + 'px'; });
-    const wordAt = words.map((w) => { const a = at(slots[w.from].x, -0.4, -0.55), b = at(slots[w.to].x, 1.4, -0.55); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - nChipRows * chipH - 2 }; });
-    const wordRows = stack(labels.map((el, i) => ({ el, x: wordAt[i].x })), 4);
-    labels.forEach((el, i) => { el.style.left = wordAt[i].x.toFixed(1) + 'px'; el.style.top = (wordAt[i].y - wordRows[i] * (el.offsetHeight + 3)).toFixed(1) + 'px'; });
+    const ux = (i, col) => at(slots[i].x, col, -0.5);
+    wordsEl.innerHTML = words.map((w) => {
+      const a = ux(w.from, -0.45), b = ux(w.to, 1.45), span = b.x - a.x;
+      const segs = w.signs.map((sg) => {
+        const s = ux(sg.from, -0.45).x - a.x, e = ux(sg.to, 1.45).x - a.x, sl = slots[sg.from];
+        const unsure = sg.from === sg.to && sl.doubt;
+        const alt = unsure ? otherReading(sl.bits, sl.doubt) : '';
+        const t = unsure ? sg.text + (alt && alt !== sg.text ? '/' + alt : '') + '?' : sg.text;
+        return `<span class="cam-s k-${sg.kind}${unsure ? ' unsure' : ''}" style="left:${(s + 1).toFixed(1)}px;width:${(e - s - 2).toFixed(1)}px">${esc(t)}</span>`;
+      }).join('');
+      return `<div class="cam-card${w.part || !w.known ? ' unsure' : ''}" style="left:${((a.x + b.x) / 2).toFixed(1)}px;top:${((a.y + b.y) / 2).toFixed(1)}px;transform:translate(-50%,-100%) rotate(${steady.a.toFixed(4)}rad)">`
+        + `<span class="cam-w">${esc(label(w))}</span><span class="cam-strip" style="width:${span.toFixed(1)}px">${segs}</span></div>`;
+    }).join('');
     return words;
   }
 
