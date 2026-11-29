@@ -26,7 +26,7 @@ function wordOf(cells) {
   // A stray dot 4 before a letter reads as an accented letter (⠈⠥ "ü"); prefer any reading without one.
   const all = readBraille(cells), r = all.find((x) => !x.toks?.some((t) => /accented/.test(t.kind))) || all[0];
   const known = !!r && !r.toks?.some((t) => t.kind === 'unknown') && !/\?/.test(r.text.replace(/[“”"'’]/g, ''));
-  return { text: r ? r.text : '', known, toks: (r?.toks || []).filter((t) => t.cells) };
+  return { text: r ? r.text : '', known, toks: r?.toks || [] };
 }
 // The colour family of a sign, as cells are coloured elsewhere in the app.
 function kindClass(kind) {
@@ -39,11 +39,6 @@ function kindClass(kind) {
   return 'punct';
 }
 const KIND_COLOUR = { letter: '#1d1a17', contraction: '#2f68a8', punct: '#8a4fbf', indicator: '#94785e', digit: '#13807a', unk: '#8a8178' };
-// The print a cell could be if its unsure dots went the other way ('' when that reads as nothing).
-function otherReading(bits, doubt) {
-  const r = readBraille(String.fromCharCode(0x2800 + (bits ^ doubt)))[0];
-  return r && !/\?/.test(r.text) && r.text.length <= 3 ? r.text : '';
-}
 // Words of a row of cells with the cells they span: [{ from, to, cells, text, known }].
 function wordsIn(cells) {
   const out = [];
@@ -112,10 +107,18 @@ export function openCamera() {
     video.srcObject = null;
     root.remove(); document.body.classList.remove('cam-open');
     document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('visibilitychange', onShow);
     if (active === close) active = null;
   }
   const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
   document.addEventListener('keydown', onKey, true);
+  // Back from another app: the picture and the view's size may have changed, so start afresh.
+  const onShow = () => {
+    if (document.hidden || closed) return;
+    tracker.reset(); clear(); light = null; lightVote.x = lightVote.y = 0; dpSrc = 0; misses = 0; quality.length = 0; fresh = true;
+    if (!paused) video.play().catch(() => {});
+  };
+  document.addEventListener('visibilitychange', onShow);
   active = close;
   $('.cam-close', root).onclick = close;
   $('.cam-close', root).focus();
@@ -220,7 +223,7 @@ export function openCamera() {
   let steady = null;
   function draw(L, g, k, fused) {
     const dpr = window.devicePixelRatio || 1;
-    if (marks.width !== Math.round(L.view.width * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
+    if (marks.width !== Math.round(L.view.width * dpr) || marks.height !== Math.round(L.view.height * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
     const c = marks.getContext('2d');
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, L.view.width, L.view.height);
     if (!fused.slots.length || !g.cells.length) { wordsEl.innerHTML = ''; band.classList.remove('lock'); steady = null; return []; }
@@ -246,8 +249,11 @@ export function openCamera() {
       if (!w.known) { for (; i <= w.to; i++) w.signs.push({ from: i, to: i, kind: 'unk', text: '' }); continue; }
       for (const t of w.toks) {
         const n = [...t.cells].length, kind = kindClass(t.kind);
+        if (!n) { w.signs.push({ from: i, to: i - 1, kind: 'space', text: t.text }); continue; }
         for (let j = 0; j < n; j++) kinds[i + j] = kind;
-        w.signs.push({ from: i, to: i + n - 1, kind, text: t.text.trim() || (kind === 'indicator' ? '⇧' : '·') });
+        let unsure = false;
+        for (let j = 0; j < n; j++) if (slots[i + j].doubt) unsure = true;
+        w.signs.push({ from: i, to: i + n - 1, kind, text: t.text, unsure });
         i += n;
       }
     }
@@ -262,27 +268,49 @@ export function openCamera() {
         if (!on && !unsure) continue;
         const p = at(sl.x, d >= 3 ? 1 : 0, d % 3);
         c.beginPath(); c.arc(p.x, p.y, rad, 0, 7);
-        if (unsure) { c.setLineDash([3, 3]); c.strokeStyle = col; c.lineWidth = 2; c.stroke(); c.setLineDash([]); }
-        else { c.fillStyle = col; c.fill(); }
+        c.globalAlpha = unsure ? 0.35 : 1; c.fillStyle = col; c.fill();
       }
     });
-    c.shadowBlur = 0;
-    // The cards: the strip is exactly as wide as the word's cells; the card grows if the word is wider.
-    const label = (w) => !w.known ? (w.text && !/^\?+$/.test(w.text) ? w.text : '·'.repeat(Math.min(4, w.to - w.from + 1)))
-      : w.part ? (w.from === 0 ? '…' + w.text : w.text + '…') : w.text;
+    c.shadowBlur = 0; c.globalAlpha = 1;
+    // The cards. The word is written in its signs' colours; under it each sign's print sits centred under the
+    // sign's own cells, in the same colour, and that row is left out when the signs are too close to fit.
+    // A card wider than the room between its neighbours shrinks a little rather than overlap them.
     const ux = (i, col) => at(slots[i].x, col, -0.5);
-    wordsEl.innerHTML = words.map((w) => {
-      const a = ux(w.from, -0.45), b = ux(w.to, 1.45), span = b.x - a.x;
-      const segs = w.signs.map((sg) => {
-        const s = ux(sg.from, -0.45).x - a.x, e = ux(sg.to, 1.45).x - a.x, sl = slots[sg.from];
-        const unsure = sg.from === sg.to && sl.doubt;
-        const alt = unsure ? otherReading(sl.bits, sl.doubt) : '';
-        const t = unsure ? sg.text + (alt && alt !== sg.text ? '/' + alt : '') + '?' : sg.text;
-        return `<span class="cam-s k-${sg.kind}${unsure ? ' unsure' : ''}" style="left:${(s + 1).toFixed(1)}px;width:${(e - s - 2).toFixed(1)}px">${esc(t)}</span>`;
-      }).join('');
-      return `<div class="cam-card${w.part || !w.known ? ' unsure' : ''}" style="left:${((a.x + b.x) / 2).toFixed(1)}px;top:${((a.y + b.y) / 2).toFixed(1)}px;transform:translate(-50%,-100%) rotate(${steady.a.toFixed(4)}rad)">`
-        + `<span class="cam-w">${esc(label(w))}</span><span class="cam-strip" style="width:${span.toFixed(1)}px">${segs}</span></div>`;
+    const signText = (sg) => sg.text || (sg.kind === 'indicator' ? '⇧' : '');
+    const wordHTML = (w) => {
+      if (!w.known) return esc(w.text && !/^\?+$/.test(w.text) ? w.text : '·'.repeat(Math.min(4, w.to - w.from + 1)));
+      const joined = w.signs.map((sg) => sg.text).join('');
+      const body = joined === w.text
+        ? w.signs.map((sg) => sg.text && (sg.kind === 'space' ? ' ' : `<b class="k-${sg.kind}${sg.unsure ? ' unsure' : ''}">${esc(sg.text)}</b>`)).join('')
+        : esc(w.text);
+      return w.part ? (w.from === 0 ? '…' + body : body + '…') : body;
+    };
+    const geo = words.map((w) => { const a = ux(w.from, -0.45), b = ux(w.to, 1.45); return { a, b, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; });
+    wordsEl.innerHTML = words.map((w, wi) => {
+      const g0 = geo[wi];
+      const segs = w.known ? w.signs.filter((sg) => sg.kind !== 'space' && signText(sg)).map((sg) => {
+        const mid = (ux(sg.from, -0.45).x + ux(sg.to, 1.45).x) / 2 - g0.a.x;
+        return `<span class="cam-s k-${sg.kind}${sg.unsure ? ' unsure' : ''}" style="left:${mid.toFixed(1)}px">${esc(signText(sg))}</span>`;
+      }).join('') : '';
+      return `<div class="cam-card${w.part || !w.known ? ' unsure' : ''}" style="left:${g0.x.toFixed(1)}px;top:${g0.y.toFixed(1)}px">`
+        + `<span class="cam-w">${wordHTML(w)}</span><span class="cam-strip" style="width:${(g0.b.x - g0.a.x).toFixed(1)}px">${segs}</span></div>`;
     }).join('');
+    const cards = [...wordsEl.children];
+    cards.forEach((card, wi) => {
+      // Sign labels that would run into each other: leave the row out (the word already carries the colours).
+      const labs = [...card.querySelectorAll('.cam-s')];
+      let room = labs.length > 0;
+      for (let j = 1; j < labs.length && room; j++) {
+        const p = labs[j - 1], q = labs[j];
+        if (p.offsetLeft + p.offsetWidth / 2 + 2 > q.offsetLeft - q.offsetWidth / 2) room = false;
+      }
+      if (!room) card.classList.add('bare');
+      // The room between the neighbouring words' cells (to the band's edges at the ends).
+      const lo = wi ? (geo[wi - 1].b.x + geo[wi].a.x) / 2 : L.bx - 40, hi = wi < cards.length - 1 ? (geo[wi].b.x + geo[wi + 1].a.x) / 2 : L.bx + L.bw + 40;
+      const fit = 2 * Math.min(geo[wi].x - lo, hi - geo[wi].x), wNow = card.offsetWidth;
+      const k2 = wNow > fit ? Math.max(0.6, fit / wNow) : 1;
+      card.style.transform = `translate(-50%,-100%) rotate(${steady.a.toFixed(4)}rad)${k2 < 1 ? ` scale(${k2.toFixed(3)})` : ''}`;
+    });
     return words;
   }
 
