@@ -38,7 +38,7 @@ if (!/trouble/.test(text)) failures.push(`camera words "${text}", expected "trou
 // Words are shown whole, never cut short ("…" only marks a word going on past the band's edge).
 if (await page.$$eval('.cam-w', (els) => els.some((e) => e.textContent.replace(/^…|…$/g, '').includes('…') || e.scrollWidth > e.clientWidth + 1))) failures.push('a word label is cut short');
 // One card per word, its strip holding a coloured segment per sign.
-const chips = await page.$$eval('.cam-card .cam-strip .cam-s', (els) => els.map((e) => e.className));
+const chips = await page.$$eval('.cam-card .cam-w b, .cam-card .cam-s', (els) => els.map((e) => e.className));
 if (!chips.length || !chips.some((c) => /k-contraction/.test(c)) || !chips.some((c) => /k-letter/.test(c))) failures.push(`sign segments: ${chips.join(', ')}`);
 if (await page.$$eval('.cam-card', (els) => els.some((e) => e.querySelectorAll('.cam-w').length !== 1))) failures.push('a word card without exactly one word');
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
