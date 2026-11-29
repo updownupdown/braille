@@ -37,10 +37,11 @@ for (let i = 0; i < 60 && !/trouble/.test(text); i++) { await page.waitForTimeou
 if (!/trouble/.test(text)) failures.push(`camera words "${text}", expected "trouble"`);
 // Words are shown whole, never cut short ("…" only marks a word going on past the band's edge).
 if (await page.$$eval('.cam-w', (els) => els.some((e) => e.textContent.replace(/^…|…$/g, '').includes('…') || e.scrollWidth > e.clientWidth + 1))) failures.push('a word label is cut short');
-// One card per word, its strip holding a coloured segment per sign.
-const chips = await page.$$eval('.cam-card .cam-w b, .cam-card .cam-s', (els) => els.map((e) => e.className));
-if (!chips.length || !chips.some((c) => /k-contraction/.test(c)) || !chips.some((c) => /k-letter/.test(c))) failures.push(`sign segments: ${chips.join(', ')}`);
-if (await page.$$eval('.cam-card', (els) => els.some((e) => e.querySelectorAll('.cam-w').length !== 1))) failures.push('a word card without exactly one word');
+// One bar with a part per word: words and signs in colour, and no text spilling out of its part.
+const chips = await page.$$eval('.cam-bar .cam-part b', (els) => els.map((e) => e.className));
+if (!chips.length || !chips.some((c) => /k-contraction/.test(c)) || !chips.some((c) => /k-letter/.test(c))) failures.push(`coloured signs: ${chips.join(', ')}`);
+const spill = await page.$$eval('.cam-part', (els) => els.filter((p) => [...p.children].some((c) => c.scrollWidth > p.clientWidth + 1)).map((p) => p.textContent));
+if (spill.length) failures.push(`text spills out of its part: ${spill.join(' | ')}`);
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
 // Pause holds the picture and its reading; Play goes on.
 await page.click('.cam-play');

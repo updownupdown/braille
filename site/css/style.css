@@ -1314,22 +1314,21 @@ body.cam-open { overflow: hidden; }
 .cam-band.lock { --c: var(--cam-mark); }
 .cam-marks { z-index: 2; pointer-events: none; }
 .cam-words { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
-/* One card per word over its cells: the word in its signs' colours, then each sign's print under its own
-   cells in the same colour (left out when the signs are too close: .bare). */
-.cam-card { position: absolute; display: flex; flex-direction: column; align-items: center; width: max-content; transform-origin: 50% 100%; background: rgba(251, 249, 246, .94); border-radius: 7px; box-shadow: 0 1px 4px rgba(0, 0, 0, .3); padding-bottom: 1px; }
-.cam-w { white-space: nowrap; color: #1d1a17; font-weight: 600; font-size: clamp(12px, 3.4vw, 17px); line-height: 1.25; padding: 0 6px; }
-.cam-w b { font-weight: inherit; }
-.cam-strip { position: relative; display: block; height: clamp(11px, 3vw, 15px); min-width: 100%; }
-.cam-card.bare .cam-strip { display: none; }
-.cam-s { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; font-weight: 600; font-size: clamp(9px, 2.5vw, 12px); line-height: 1.2; }
-.cam-card .k-letter { color: #1d1a17; } .cam-card .k-contraction { color: #2f68a8; } .cam-card .k-punct { color: #8a4fbf; }
-.cam-card .k-indicator { color: #94785e; } .cam-card .k-digit { color: #13807a; }
+/* One white bar over the line, a part per word with a thin line at each space: the word in its signs'
+   colours, then its signs one by one. Text is sized to fit (camera.js), never spilling out of its part. */
+.cam-bar { position: absolute; transform-origin: 0 100%; height: 2.45em; background: rgba(251, 249, 246, .94); border-radius: 7px; box-shadow: 0 1px 4px rgba(0, 0, 0, .3); }
+.cam-part { position: absolute; top: 0; bottom: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; }
+.cam-part + .cam-part { border-left: 1px solid rgba(29, 26, 23, .18); }
+.cam-w { white-space: nowrap; color: #1d1a17; font-weight: 600; font-size: 1em; line-height: 1.15; }
+.cam-sg { white-space: nowrap; font-weight: 600; font-size: .7em; line-height: 1.15; display: flex; gap: .35em; }
+.cam-bar b { font-weight: inherit; }
+.cam-bar .k-letter { color: #1d1a17; } .cam-bar .k-contraction { color: #2f68a8; } .cam-bar .k-punct { color: #8a4fbf; }
+.cam-bar .k-indicator { color: #94785e; } .cam-bar .k-digit { color: #13807a; }
 /* Unsure: a sign with a dot seen in only some frames is paler; a word cut by the band's edge or found in no
    dictionary is italic and paler, while its dots keep their colours. */
-.cam-card .unsure { opacity: .45; }
-.cam-card.unsure { background: rgba(251, 249, 246, .62); }
-.cam-card.unsure .cam-w { font-style: italic; font-weight: 500; opacity: .75; }
-.cam-card.unsure .cam-w:not(:has(b)) { color: #5d554e; }
+.cam-bar .unsure b.unsure, .cam-bar b.unsure { opacity: .45; }
+.cam-part.unsure .cam-w { font-style: italic; font-weight: 500; opacity: .7; }
+.cam-part.unsure .cam-w:not(:has(b)) { color: #5d554e; }
 .cam-top { position: absolute; top: 0; left: 0; right: 0; z-index: 4; display: flex; align-items: flex-start; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 12px 10px; }
 .cam-top .cam-close { margin-left: auto; width: 52px; height: 52px; background: rgba(251, 249, 246, .92); color: #1d1a17; border-color: transparent; }
 .cam-hint { flex: 1; margin: 0; color: #fff; font-weight: 600; font-size: 1.05rem; text-shadow: 0 1px 3px rgba(0, 0, 0, .7); padding: 13px 0 0 6px; }

@@ -215,12 +215,12 @@ export function openCamera() {
     const c = marks.getContext('2d'); c.clearRect(0, 0, marks.width, marks.height);
     wordsEl.innerHTML = ''; band.classList.remove('lock', 'weak'); steady = null;
   }
-  // The line as read: each dot glowing in its sign's colour, and one card per word above its cells, with the
-  // word on top and a strip under it cut into a coloured segment for each sign, lined up with the sign's cells.
-  // A card never moves to another row, so words don't jump. A dot seen in only some frames is a dashed ring and
-  // its segment an outline; a word cut by the band's edge or found in no dictionary is italic grey on its card
-  // (its cells keep their colours). The line's height and slant are smoothed over frames to keep it steady.
-  let steady = null;
+  // The line as read: each dot glowing in its sign's colour, about the size of the embossed dot, and a white
+  // bar above the line with each word over its own cells (see below). A dot seen in only some frames is paler;
+  // a word cut by the band's edge or found in no dictionary is italic and paler (its dots keep their colours).
+  // The line's height and slant are smoothed over frames to keep it steady.
+  let steady = null, fontPx = 16;
+  const FONT = { min: 10, max: 20 };
   function draw(L, g, k, fused) {
     const dpr = window.devicePixelRatio || 1;
     if (marks.width !== Math.round(L.view.width * dpr) || marks.height !== Math.round(L.view.height * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
@@ -259,7 +259,7 @@ export function openCamera() {
     }
     band.classList.toggle('lock', fused.frames >= 3 && slots.every((sl) => sl.sure > 0.7));
     // The dots, glowing so their colour shows on light paper and dark alike.
-    const rad = Math.max(2.5, dp * L.s * 0.27);
+    const rad = Math.max(2.5, dp * L.s * 0.31); // about the size of an embossed dot
     c.shadowColor = 'rgba(255,255,255,.9)'; c.shadowBlur = Math.max(3, rad * 0.9);
     slots.forEach((sl, i) => {
       const col = KIND_COLOUR[kinds[i]];
@@ -272,10 +272,11 @@ export function openCamera() {
       }
     });
     c.shadowBlur = 0; c.globalAlpha = 1;
-    // The cards. The word is written in its signs' colours; under it each sign's print sits centred under the
-    // sign's own cells, in the same colour, and that row is left out when the signs are too close to fit.
-    // A card wider than the room between its neighbours shrinks a little rather than overlap them.
-    const ux = (i, col) => at(slots[i].x, col, -0.5);
+    // One white bar along the line, above its dots, cut into a part per word by thin lines at the spaces
+    // between words. Each part has the word in its signs' colours and, under it, the signs one by one in the
+    // same colours. One font size for the whole bar, chosen so every word fits its part; it shrinks at once
+    // when a word needs it and grows back one pixel a frame, so it doesn't flicker. A word that still doesn't
+    // fit at the smallest size gets a smaller size of its own.
     const signText = (sg) => sg.text || (sg.kind === 'indicator' ? '⇧' : '');
     const wordHTML = (w) => {
       if (!w.known) return esc(w.text && !/^\?+$/.test(w.text) ? w.text : '·'.repeat(Math.min(4, w.to - w.from + 1)));
@@ -285,32 +286,28 @@ export function openCamera() {
         : esc(w.text);
       return w.part ? (w.from === 0 ? '…' + body : body + '…') : body;
     };
-    const geo = words.map((w) => { const a = ux(w.from, -0.45), b = ux(w.to, 1.45); return { a, b, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; });
-    wordsEl.innerHTML = words.map((w, wi) => {
-      const g0 = geo[wi];
-      const segs = w.known ? w.signs.filter((sg) => sg.kind !== 'space' && signText(sg)).map((sg) => {
-        const mid = (ux(sg.from, -0.45).x + ux(sg.to, 1.45).x) / 2 - g0.a.x;
-        return `<span class="cam-s k-${sg.kind}${sg.unsure ? ' unsure' : ''}" style="left:${mid.toFixed(1)}px">${esc(signText(sg))}</span>`;
-      }).join('') : '';
-      return `<div class="cam-card${w.part || !w.known ? ' unsure' : ''}" style="left:${g0.x.toFixed(1)}px;top:${g0.y.toFixed(1)}px">`
-        + `<span class="cam-w">${wordHTML(w)}</span><span class="cam-strip" style="width:${(g0.b.x - g0.a.x).toFixed(1)}px">${segs}</span></div>`;
-    }).join('');
-    const cards = [...wordsEl.children];
-    cards.forEach((card, wi) => {
-      // Sign labels that would run into each other: leave the row out (the word already carries the colours).
-      const labs = [...card.querySelectorAll('.cam-s')];
-      let room = labs.length > 0;
-      for (let j = 1; j < labs.length && room; j++) {
-        const p = labs[j - 1], q = labs[j];
-        if (p.offsetLeft + p.offsetWidth / 2 + 2 > q.offsetLeft - q.offsetWidth / 2) room = false;
-      }
-      if (!room) card.classList.add('bare');
-      // The room between the neighbouring words' cells (to the band's edges at the ends).
-      const lo = wi ? (geo[wi - 1].b.x + geo[wi].a.x) / 2 : L.bx - 40, hi = wi < cards.length - 1 ? (geo[wi].b.x + geo[wi + 1].a.x) / 2 : L.bx + L.bw + 40;
-      const fit = 2 * Math.min(geo[wi].x - lo, hi - geo[wi].x), wNow = card.offsetWidth;
-      const k2 = wNow > fit ? Math.max(0.6, fit / wNow) : 1;
-      card.style.transform = `translate(-50%,-100%) rotate(${steady.a.toFixed(4)}rad)${k2 < 1 ? ` scale(${k2.toFixed(3)})` : ''}`;
+    const signsHTML = (w) => (w.known ? w.signs.filter((sg) => sg.kind !== 'space' && signText(sg))
+      .map((sg) => `<b class="k-${sg.kind}${sg.unsure ? ' unsure' : ''}">${esc(signText(sg))}</b>`).join('') : '');
+    const ROW = -0.85, cos = Math.cos(steady.a) || 1, cellPx = C * L.s;
+    const o = at(slots[words[0].from].x, -0.5, ROW);
+    const along = (p) => (p.x - o.x) / cos;
+    const ends = words.map((w) => [along(at(slots[w.from].x, -0.5, ROW)), along(at(slots[w.to].x, 1.5, ROW))]);
+    const cuts = ends.map((e, i) => [i ? (ends[i - 1][1] + e[0]) / 2 : e[0] - 0.15 * cellPx, i < ends.length - 1 ? (e[1] + ends[i + 1][0]) / 2 : e[1] + 0.15 * cellPx]);
+    const x0 = cuts[0][0], width = cuts[cuts.length - 1][1] - x0;
+    wordsEl.innerHTML = `<div class="cam-bar" style="left:${(o.x + x0 * cos).toFixed(1)}px;top:${(o.y + x0 * Math.sin(steady.a)).toFixed(1)}px;width:${width.toFixed(1)}px;transform:translateY(-100%) rotate(${steady.a.toFixed(4)}rad);font-size:${fontPx}px">`
+      + words.map((w, i) => `<div class="cam-part${w.part || !w.known ? ' unsure' : ''}" style="left:${(cuts[i][0] - x0).toFixed(1)}px;width:${(cuts[i][1] - cuts[i][0]).toFixed(1)}px">`
+        + `<span class="cam-w">${wordHTML(w)}</span><span class="cam-sg">${signsHTML(w)}</span></div>`).join('') + '</div>';
+    const parts = [...wordsEl.querySelectorAll('.cam-part')];
+    // How much room each word has against how much it needs at the current size.
+    const ratio = parts.map((el) => {
+      const need = Math.max(el.firstChild.scrollWidth, el.lastChild.scrollWidth) + 6;
+      return el.clientWidth / need;
     });
+    const want = Math.max(FONT.min, Math.min(FONT.max, Math.floor(fontPx * Math.min(...ratio))));
+    const next = want < fontPx ? want : want >= fontPx + 2 ? fontPx + 1 : fontPx;
+    if (next !== fontPx) { wordsEl.firstChild.style.fontSize = next + 'px'; }
+    parts.forEach((el, i) => { const fit = fontPx * ratio[i]; if (fit < next) el.style.fontSize = Math.max(7, Math.floor(fit)) + 'px'; });
+    fontPx = next;
     return words;
   }
 
