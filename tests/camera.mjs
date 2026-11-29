@@ -40,7 +40,7 @@ if (await page.$$eval('.cam-w', (els) => els.some((e) => e.textContent.replace(/
 // One bar with a part per word: words and signs in colour, and no text spilling out of its part.
 const chips = await page.$$eval('.cam-bar .cam-part b', (els) => els.map((e) => e.className));
 if (!chips.length || !chips.some((c) => /k-contraction/.test(c)) || !chips.some((c) => /k-letter/.test(c))) failures.push(`coloured signs: ${chips.join(', ')}`);
-const spill = await page.$$eval('.cam-part', (els) => els.filter((p) => [...p.children].some((c) => c.scrollWidth > p.clientWidth + 1)).map((p) => p.textContent));
+const spill = await page.$$eval('.cam-part', (els) => els.filter((p) => { const r = p.getBoundingClientRect(); return [...p.children].some((c) => { const q = c.getBoundingClientRect(); return q.left < r.left - 1 || q.right > r.right + 1; }); }).map((p) => p.textContent));
 if (spill.length) failures.push(`text spills out of its part: ${spill.join(' | ')}`);
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
 // Pause holds the picture and its reading; Play goes on.
@@ -53,9 +53,10 @@ await page.click('.cam-play');
 await page.click('.cam-pace');
 if (!(await page.$eval('.cam-pace', (e) => e.checked))) failures.push('battery saver did not switch on');
 // Break up words: off by default (one line per word); on shows each word's signs under it.
-if (await page.$eval('.cam-sg', (e) => getComputedStyle(e).display !== 'none')) failures.push('signs shown before Break up words');
+if (await page.$('.cam-l') || !(await page.$('.cam-w'))) failures.push('signs shown before Break up words');
 await page.click('.cam-split'); await page.waitForTimeout(500);
-if (!(await page.$eval('.cam-sg', (e) => getComputedStyle(e).display !== 'none'))) failures.push('Break up words did not show the signs');
+if (!(await page.$('.cam-l')) || await page.$('.cam-w')) failures.push('Break up words did not show the signs alone');
+if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-split.png` });
 await page.click('.cam-close');
 await page.waitForTimeout(300);
 if (await page.$('.cam')) failures.push('camera view still open after closing');
