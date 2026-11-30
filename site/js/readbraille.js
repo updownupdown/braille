@@ -217,8 +217,15 @@ function punctOdd(text) {
     + 5 * (text.match(/[a-z]{2}\.[a-z]/g) || []).length;
 }
 
-// Readings of one word's cells: [{ toks, text, pre, score, uebOnly }], best first.
+// Readings of one word's cells: [{ toks, text, pre, score, uebOnly }], best first. Kept for words seen lately:
+// the camera reads the same words over and over, frame after frame (callers never change what comes back).
+const wordMemo = new Map();
 function readWord(cells) {
+  let r = wordMemo.get(cells);
+  if (!r) { if (wordMemo.size > 3000) wordMemo.clear(); wordMemo.set(cells, r = readWordNow(cells)); }
+  return r;
+}
+function readWordNow(cells) {
   const { ueb, rank, uebOf, ebaeOf } = words(), found = new Map();
   const keep = (r) => { const k = r.text.replace(/’/g, "'") + '|' + r.pre; const o = found.get(k); if (!o || o.score < r.score) found.set(k, r); };
   for (const p of peels(cells)) {
