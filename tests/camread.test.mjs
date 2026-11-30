@@ -104,3 +104,24 @@ test('the line tracker reports dot positions that often look faint', () => {
   assert.equal(r.slots[0].faint, 1);
   assert.equal(r.slots[1].faint, 0);
 });
+
+// Lines from James's camera-view screenshots (the video around the band): a little bent and dim, which the
+// reader used to turn down or misread. The dots are followed along the bend.
+test('reads dim, slightly bent lines from the live camera view', () => {
+  for (const [file, want] of [['line-hurried-on.pgm', 'that it, and then hurried'], ['line-hot-day.pgm', 'hot day made']]) {
+    for (const opts of [{}, { dp: 18 }]) {
+      const r = read(file, opts);
+      assert.ok(r.ok, `${file} ${JSON.stringify(opts)}: ${r.hint}`);
+      assert.ok(r.reading.text.includes(want), `${file}: ${r.reading.text}`);
+    }
+  }
+});
+
+test('reading a line is quick enough for a phone', () => {
+  const { w, h, data } = pgm('line-hurried-on.pgm');
+  readLine(data, w, h, { dp: 18 });
+  const t0 = performance.now();
+  for (let i = 0; i < 10; i++) readLine(data, w, h, { dp: 18, work: 22, warps: [0, -0.08, 0.08] });
+  const ms = (performance.now() - t0) / 10;
+  assert.ok(ms < 60, `${ms.toFixed(1)} ms a frame`); // about 10 ms on a laptop; phones are a few times slower
+});
