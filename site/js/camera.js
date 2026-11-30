@@ -124,10 +124,17 @@ export function openCamera() {
     root.remove(); document.body.classList.remove('cam-open');
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('visibilitychange', onShow);
+    window.removeEventListener('popstate', onBack);
+    // Closed with X or Escape: take back the history entry the view added, so Back isn't needed twice.
+    if (history.state?.cam) history.back();
     if (active === close) active = null;
   }
   const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
   document.addEventListener('keydown', onKey, true);
+  // The phone's Back button closes the view (and stays in the app): the view adds a history entry of its own.
+  const onBack = () => close();
+  history.pushState({ ...(history.state || {}), cam: 1 }, '');
+  window.addEventListener('popstate', onBack);
   // Back from another app: the picture and the view's size may have changed, so start afresh.
   const onShow = () => {
     if (document.hidden || closed) return;

@@ -63,6 +63,13 @@ if (await page.$('.cam')) failures.push('camera view still open after closing');
 // Escape closes the view and stops the camera.
 await page.click('#trCam'); await page.waitForTimeout(400); await page.keyboard.press('Escape'); await page.waitForTimeout(200);
 if (await page.$('.cam')) failures.push('Escape did not close the camera view');
+// The phone's Back button closes the view and stays on the page; closing with X leaves no extra history entry.
+await page.click('#trCam'); await page.waitForTimeout(400);
+await page.goBack(); await page.waitForTimeout(300);
+if (await page.$('.cam')) failures.push('Back did not close the camera view');
+if (!/#\/translate/.test(page.url())) failures.push(`Back left the page: ${page.url()}`);
+await page.click('#trCam'); await page.waitForTimeout(400); await page.click('.cam-close'); await page.waitForTimeout(300);
+if (await page.evaluate(() => history.state?.cam)) failures.push('closing with X left the camera history entry current');
 if (errs.length) failures.push(errs.join(' | '));
 await browser.close(); server.close();
 if (failures.length) { console.error(failures.join('\n')); process.exit(1); }
