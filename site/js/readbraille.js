@@ -325,13 +325,23 @@ function readWordNow(cells) {
   return [...found.values()].sort((a, b) => b.score - a.score);
 }
 
-// All likely readings of a row of cells (blank cell = space), best first: [{ toks, text, pre, score }].
-export function readBraille(str, max = 12) {
+// Which braille a reading may be: 'auto' (either; UEB first unless pre-UEB makes more sense), 'ueb' (UEB: pre-UEB
+// signs and words only when nothing reads as UEB) or 'pre' (pre-UEB, as in older books: pre-UEB readings level with
+// UEB ones, and a word written the UEB way where pre-UEB writes it differently only when nothing else reads).
+const CODE_LIFT = { ueb: [-16, 0], pre: [6, -12] }; // [pre-UEB readings, UEB-only words]
+function wordFor(c, code) {
+  const all = readWord(c), lift = CODE_LIFT[code];
+  if (!lift) return all;
+  return all.map((r) => (r.pre ? { ...r, score: r.score + lift[0] } : r.uebOnly ? { ...r, score: r.score + lift[1] } : r)).sort((a, b) => b.score - a.score);
+}
+// All likely readings of a row of cells (blank cell = space), best first: [{ toks, text, pre, ueb, score }].
+// pre: some of it is read as pre-UEB; ueb: some word is written the UEB way where pre-UEB writes it differently.
+export function readBraille(str, max = 12, { code = 'auto' } = {}) {
   const chunks = str.split(/⠀+/).filter(Boolean);
   if (!chunks.length) return [];
   let beam = [{ toks: [], words: [], score: 0, pre: false, ueb: false, inCap: false }];
   for (const c of chunks) {
-    let rs = readWord(c).slice(0, 8);
+    let rs = wordFor(c, code).slice(0, 8);
     if (!rs.length) rs = [{ toks: [{ text: '?', kind: 'unknown', cells: c }], text: '?', pre: false, score: -20, uebOnly: false }];
     const next = [];
     for (const b of beam) for (const r of rs) {
@@ -351,6 +361,6 @@ export function readBraille(str, max = 12) {
   }
   // Readings far less likely than the best are left out.
   const seen = new Set(), best = beam[0].score;
-  return beam.map((b) => ({ toks: b.toks, text: b.words.join(' '), pre: b.pre, score: b.score }))
+  return beam.map((b) => ({ toks: b.toks, text: b.words.join(' '), pre: b.pre, ueb: b.ueb, score: b.score }))
     .filter((r) => r.score > best - 30 && (seen.has(r.text) ? false : seen.add(r.text))).slice(0, max);
 }

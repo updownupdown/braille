@@ -43,12 +43,26 @@ if (!chips.length || !chips.some((c) => /k-contraction/.test(c)) || !chips.some(
 const spill = await page.$$eval('.cam-part', (els) => els.filter((p) => { const r = p.getBoundingClientRect(); return [...p.children].some((c) => { const q = c.getBoundingClientRect(); return q.left < r.left - 1 || q.right > r.right + 1; }); }).map((p) => p.textContent));
 if (spill.length) failures.push(`text spills out of its part: ${spill.join(' | ')}`);
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/camera-phone.png` });
+// Braille code: Auto works out from the line that this page is pre-UEB ("trouble" is ⠞⠗⠳⠼, ble).
+let autoText = '';
+for (let i = 0; i < 30 && !/Pre-UEB/.test(autoText); i++) { autoText = await page.textContent('.cam-code [data-code="auto"]'); if (!/Pre-UEB/.test(autoText)) await page.waitForTimeout(150); }
+if (!/Pre-UEB/.test(autoText)) failures.push(`Auto did not settle on pre-UEB: "${autoText}"`);
 // Pause holds the picture and its reading; Play goes on.
 await page.click('.cam-play');
 await page.waitForTimeout(600);
 const held = (await page.$$eval('.cam-w', (els) => els.map((e) => e.textContent))).join(' ');
 if (await page.getAttribute('.cam-play', 'aria-label') !== 'Play' || !/trouble/.test(held)) failures.push(`pause: "${held}"`);
 if (!(await page.$eval('.cam-video', (v) => v.paused))) failures.push('pause did not hold the picture');
+// Auto is the code chosen to start with.
+const codeOn = () => page.$eval('.cam-code [aria-checked="true"]', (b) => b.dataset.code);
+if (await codeOn() !== 'auto') failures.push(`braille code starts on ${await codeOn()}`);
+// Choosing a code while paused reads the held line again in it, and is kept for next time.
+await page.click('.cam-code [data-code="ueb"]'); await page.waitForTimeout(200);
+if (await codeOn() !== 'ueb' || await page.evaluate(() => localStorage.getItem('dots.camCode')) !== '"ueb"') failures.push('UEB was not chosen and kept');
+await page.click('.cam-code [data-code="pre"]'); await page.waitForTimeout(200);
+const asPre = (await page.$$eval('.cam-w', (els) => els.map((e) => e.textContent))).join(' ');
+if (await codeOn() !== 'pre' || !/trouble/.test(asPre)) failures.push(`Pre-UEB: "${asPre}"`);
+await page.click('.cam-code [data-code="auto"]');
 await page.click('.cam-play');
 await page.click('.cam-pace');
 if (!(await page.$eval('.cam-pace', (e) => e.checked))) failures.push('battery saver did not switch on');

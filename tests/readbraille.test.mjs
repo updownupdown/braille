@@ -59,3 +59,24 @@ test('UEB Grade 1 indicators, decimals, fractions, passages, accents, and symbol
   assert.equal(best('⠯⠠⠮').pre, true);
   assert.notEqual(best('⠁⠁').text, 'a a');
 });
+
+test('a chosen braille code puts its readings first, and still reads words only the other code makes', () => {
+  const read = (cells, code) => readBraille(cells, 12, { code })[0];
+  // Auto: UEB first unless pre-UEB makes more sense; results say which code they show.
+  assert.equal(read('⠖⠮', 'auto').text, 'to the'); assert.equal(read('⠖⠮', 'auto').pre, true);
+  assert.equal(read('⠞⠗⠳⠃⠇⠑', 'auto').ueb, true); // "trouble" written the UEB way (pre-UEB: ⠞⠗⠳⠼)
+  assert.equal(read('⠞⠗⠳⠼', 'auto').pre, true);
+  // UEB: ⠈⠑ is the euro sign, not pre-UEB's accent; a pre-UEB reading only when nothing reads as UEB.
+  assert.equal(read('⠉⠁⠋⠈⠑', 'ueb').text, 'caf€');
+  assert.equal(read('⠖⠮', 'ueb').text, 'to the');
+  assert.equal(read('⠶', 'ueb').text, 'were');
+  assert.ok(read('⠖⠮', 'ueb').score < read('⠖⠮', 'auto').score);
+  // Pre-UEB: ⠈⠑ is é; pre-UEB readings score higher; a UEB-only spelling still reads when nothing else does.
+  assert.equal(read('⠉⠁⠋⠈⠑', 'pre').text, 'café');
+  assert.equal(read('⠼⠉⠒⠉⠚', 'pre').text, '3:30');
+  assert.ok(read('⠖⠮', 'pre').score > read('⠖⠮', 'auto').score);
+  assert.equal(read('⠞⠗⠳⠃⠇⠑', 'pre').text, 'trouble');
+  assert.ok(read('⠞⠗⠳⠃⠇⠑', 'pre').score < read('⠞⠗⠳⠃⠇⠑', 'auto').score);
+  // Words both codes write alike read the same whichever is chosen.
+  for (const code of ['auto', 'ueb', 'pre']) assert.equal(readBraille('⠮⠀⠉⠁⠞⠀⠎⠁⠞', 1, { code })[0].text, 'the cat sat');
+});

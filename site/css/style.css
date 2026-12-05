@@ -1316,7 +1316,11 @@ body.cam-open { overflow: hidden; }
 .cam-bottom { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; align-items: center; justify-content: space-between; padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); pointer-events: none; }
 .cam-bottom > * { pointer-events: auto; }
 .cam-bottom .cam-play { width: 60px; height: 60px; background: rgba(251, 249, 246, .92); color: #1d1a17; border-color: transparent; }
-.cam-opts { display: flex; flex-direction: column; gap: 8px; }
+.cam-opts { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.cam-code { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: rgba(251, 249, 246, .92); }
+.cam-code button { min-height: 32px; padding: 4px 12px; border: 0; border-radius: 999px; background: transparent; color: #1d1a17; font: inherit; font-weight: 600; font-size: 14px; white-space: nowrap; cursor: pointer; transition: background .2s, color .2s; }
+.cam-code button[aria-checked="true"] { background: var(--accent, #2f68a8); color: #fff; }
+.cam-code button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; box-shadow: 0 0 0 4px #1d1a17; }
 .cam-sw { display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 8px; border-radius: 999px; background: rgba(251, 249, 246, .92); color: #1d1a17; font-weight: 600; font-size: 15px; cursor: pointer; }
 .cam-sw input { appearance: none; -webkit-appearance: none; flex: none; margin: 0; width: 40px; height: 24px; border-radius: 999px; background: #c9c1b8; position: relative; cursor: pointer; transition: background .2s; }
 .cam-sw input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .25); transition: transform .2s; }

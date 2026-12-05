@@ -2,7 +2,7 @@
 // Frames are read straight from the video into a small canvas in memory and dropped; no photo is ever saved.
 import { LineTracker, mendWord, readLine } from './camread.js';
 import { readBraille } from './readbraille.js';
-import { $, $$, esc, icon, setOverlayInert } from './core.js';
+import { $, $$, esc, icon, setOverlayInert, store } from './core.js';
 
 const WORK = 22; // pixels between dots that the reader works at
 const LIVE = { work: WORK, warps: [0, -0.08, 0.08] };
@@ -22,9 +22,9 @@ const HINTS = {
 let active = null; // the open camera view's close function
 
 // One word's reading: { text, known, toks } (known false when part of it reads as nothing).
-function wordOf(cells) {
+function wordOf(cells, code) {
   // A stray dot 4 before a letter reads as an accented letter (⠈⠥ "ü"); prefer any reading without one.
-  const all = readBraille(cells), r = all.find((x) => !x.toks?.some((t) => /accented/.test(t.kind))) || all[0];
+  const all = readBraille(cells, 12, { code }), r = all.find((x) => !x.toks?.some((t) => /accented/.test(t.kind))) || all[0];
   const known = !!r && !r.toks?.some((t) => t.kind === 'unknown') && !/\?/.test(r.text.replace(/[“”"'’]/g, ''));
   return { text: r ? r.text : '', known, toks: r?.toks || [] };
 }
@@ -39,10 +39,24 @@ function kindClass(kind) {
   return 'punct';
 }
 const KIND_COLOUR = { letter: '#1d1a17', contraction: '#2f68a8', punct: '#8a4fbf', indicator: '#94785e', digit: '#13807a', unk: '#8a8178' };
+// Which code a line's words show, read either way: 1 pre-UEB (a sign only pre-UEB has: "to the" run together,
+// ⠼ ble, ⠤ com…), -1 UEB (a word spelled the UEB way where pre-UEB writes it differently), 0 can't tell. Most lines
+// read the same in both: about a third of lines of a pre-UEB book show it, and few lines of UEB do.
+function codeOf(words) {
+  let pre = 0, ueb = 0;
+  for (const w of words) {
+    if (w.mend) continue;
+    const r = readBraille(w.cells, 1)[0];
+    if (!r || r.score < 8) continue;
+    if (r.pre) pre++;
+    if (r.ueb) ueb++;
+  }
+  return pre && !ueb ? 1 : ueb && !pre ? -1 : 0;
+}
 // Words of the line's cells with the cells they span: [{ from, to, cells, text, known, toks, mend }]. A word that
 // reads as nothing much is mended with one faint dot when that clearly makes a real word (a poorly embossed
-// dot: "stch" → "much"); mend is then { at: the slot, dot }.
-function wordsIn(slots) {
+// dot: "stch" → "much"); mend is then { at: the slot, dot }. code: 'auto', 'ueb' or 'pre' (see readBraille).
+function wordsIn(slots, code) {
   const out = [];
   let from = -1;
   for (let i = 0; i <= slots.length; i++) {
@@ -51,18 +65,21 @@ function wordsIn(slots) {
     if (blank && from >= 0) {
       let c = slots.slice(from, i).map((sl) => String.fromCharCode(0x2800 + sl.bits)).join(''), mend = null;
       if (i - from >= 2) {
-        const m = mendCache.get(c + slots.slice(from, i).map((sl) => sl.faint).join());
-        const got = m !== undefined ? m : mendWord(c, slots.slice(from, i).map((sl) => sl.faint || 0));
-        if (m === undefined) { if (mendCache.size > 300) mendCache.clear(); mendCache.set(c + slots.slice(from, i).map((sl) => sl.faint).join(), got); }
+        const key = code + c + slots.slice(from, i).map((sl) => sl.faint).join();
+        const m = mendCache.get(key);
+        const got = m !== undefined ? m : mendWord(c, slots.slice(from, i).map((sl) => sl.faint || 0), code);
+        if (m === undefined) { if (mendCache.size > 300) mendCache.clear(); mendCache.set(key, got); }
         if (got) { c = got.cells; mend = { at: from + got.at, dot: got.dot }; }
       }
-      out.push({ from, to: i - 1, cells: c, mend, ...wordOf(c) });
+      out.push({ from, to: i - 1, cells: c, mend });
       from = -1;
     }
   }
   return out;
 }
 const mendCache = new Map();
+// Braille code choices for the camera: Auto works it out from what it reads; the others hold it to one code.
+const CODES = [['auto', 'Auto'], ['ueb', 'UEB'], ['pre', 'Pre-UEB']];
 
 // Open the camera view over the page.
 export function openCamera() {
@@ -84,6 +101,7 @@ export function openCamera() {
       </div>
       <div class="cam-bottom">
         <div class="cam-opts">
+          <div class="cam-code" role="radiogroup" aria-label="Braille code">${CODES.map(([k, t]) => `<button type="button" role="radio" data-code="${k}">${t}</button>`).join('')}</div>
           <label class="cam-sw"><input type="checkbox" role="switch" class="cam-pace"> Battery saver</label>
           <label class="cam-sw"><input type="checkbox" role="switch" class="cam-split"> Break up words</label>
         </div>
@@ -171,6 +189,31 @@ export function openCamera() {
   // Battery saver: fewer frames a second. Break up words: each word's signs on a second line under it.
   paceBtn.onchange = () => { pace = paceBtn.checked ? 'slow' : 'normal'; };
   $('.cam-split', root).onchange = (e) => root.classList.toggle('split', e.target.checked);
+  // Braille code: Auto, UEB or Pre-UEB (older books). Auto leans to a code once lines have shown it a few frames
+  // running, and says which on its button. Changing it reads the line in view again straight away (paused too).
+  let code = CODES.some(([k]) => k === store.get('camCode', 'auto')) ? store.get('camCode', 'auto') : 'auto', vote = 0;
+  const lean = () => (code !== 'auto' ? code : vote >= 3 ? 'pre' : vote <= -3 ? 'ueb' : 'auto');
+  const codeBtns = $$('.cam-code button', root);
+  const showGuess = () => {
+    const auto = codeBtns[0], g = code === 'auto' && lean() !== 'auto' ? (lean() === 'pre' ? 'Pre-UEB' : 'UEB') : '';
+    const t = g ? `Auto · ${g}` : 'Auto';
+    if (auto.textContent !== t) { auto.textContent = t; auto.setAttribute('aria-label', g ? `Auto, reading as ${g}` : 'Auto'); }
+  };
+  const showCode = () => { codeBtns.forEach((b) => { const on = b.dataset.code === code; b.setAttribute('aria-checked', on); b.tabIndex = on ? 0 : -1; }); showGuess(); };
+  const setCode = (k, focus) => {
+    if (k === code) return;
+    code = k; store.set('camCode', k); showCode();
+    if (focus) codeBtns.find((b) => b.dataset.code === k)?.focus();
+    if (lastDraw) { const keep = steady; draw(...lastDraw); steady = keep; }
+  };
+  codeBtns.forEach((b, i) => {
+    b.onclick = () => setCode(b.dataset.code);
+    b.onkeydown = (e) => {
+      const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (d) { e.preventDefault(); setCode(codeBtns[(i + d + codeBtns.length) % codeBtns.length].dataset.code, true); }
+    };
+  });
+  showCode();
 
   // Where the video is drawn inside the view (object-fit: cover), and the band in video pixels.
   function layout() {
@@ -248,13 +291,13 @@ export function openCamera() {
   }
   function clear() {
     const c = marks.getContext('2d'); c.clearRect(0, 0, marks.width, marks.height);
-    wordsEl.innerHTML = ''; band.classList.remove('lock', 'weak'); steady = null;
+    wordsEl.innerHTML = ''; band.classList.remove('lock', 'weak'); steady = null; lastDraw = null;
   }
   // The line as read: each dot glowing in its sign's colour, about the size of the embossed dot, and a white
   // bar above the line with each word over its own cells (see below). A dot seen in only some frames is paler;
   // a word cut by the band's edge or found in no dictionary is italic and paler (its dots keep their colours).
   // The line's height and slant are smoothed over frames to keep it steady.
-  let steady = null, shown = [];
+  let steady = null, shown = [], lastDraw = null;
   const FONT = { min: 9, max: 16 };
   function draw(L, g, k, fused) {
     // A line just started afresh is shown once a second frame agrees: a single odd frame (the dot columns
@@ -275,7 +318,17 @@ export function openCamera() {
       const bx = x + col * dp * ca - row * dp * sa, by = steady.y + x * ta + col * dp * sa + row * dp * ca;
       return { x: L.bx + bx * L.s, y: L.by + by * L.s };
     };
-    const slots = fused.slots, words = wordsIn(slots);
+    const slots = fused.slots, words = wordsIn(slots, lean());
+    // Auto: a line that shows its code is read in it, and moves the guess for lines that don't.
+    let lineCode = code;
+    if (code === 'auto') {
+      const ev = codeOf(words);
+      if (ev) vote = Math.max(-6, Math.min(6, vote + ev));
+      lineCode = ev > 0 ? 'pre' : ev < 0 ? 'ueb' : lean();
+      showGuess();
+    }
+    for (const w of words) Object.assign(w, wordOf(w.cells, lineCode));
+    lastDraw = [L, g, k, fused];
     // A word touching the band's edge may go on beyond it: a part of a word, its reading less certain.
     const C = g.C / k, first = slots[0].x, last = slots[slots.length - 1].x;
     for (const w of words) w.part = (w.from === 0 && first < 1.3 * C) || (w.to === slots.length - 1 && last + 2.3 * C > L.sw);

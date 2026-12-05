@@ -807,9 +807,10 @@ export class LineTracker {
  * A word that reads as nothing much, mended with one poorly embossed dot: of the faint dots (bit masks, one per
  * cell) that would turn it into a real word, the best one, when it clearly beats the rest. Only dots are added,
  * never taken away, and only where the picture showed some sign of one. Returns { cells, at, dot, reading } or null.
+ * code: which braille the words may be ('auto', 'ueb' or 'pre', as for readBraille).
  */
-export function mendWord(cells, faint) {
-  const top = readBraille(cells)[0];
+export function mendWord(cells, faint, code = 'auto') {
+  const top = readBraille(cells, 1, { code })[0];
   if (top && top.score >= 8) return null;
   const cs = [...cells], cand = [];
   cs.forEach((ch, i) => {
@@ -817,7 +818,7 @@ export function mendWord(cells, faint) {
     for (let d = 0; d < 6; d++) {
       if (!(f >> d & 1) || (b >> d & 1)) continue;
       const c2 = cs.slice(); c2[i] = String.fromCharCode(0x2800 + (b | 1 << d));
-      const r = readBraille(c2.join(''))[0];
+      const r = readBraille(c2.join(''), 1, { code })[0];
       if (r && r.score >= 16) cand.push({ cells: c2.join(''), at: i, dot: d, reading: r });
     }
   });
