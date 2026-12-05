@@ -394,14 +394,15 @@ function readCells(Q, rows, dp, C, x0, dx = dp, bend = null) {
 }
 const uni = (cells) => cells.map((c) => String.fromCharCode(0x2800 + c.bits)).join('');
 
-// One side's dots → the braille line nearest the band's middle.
-function lineOf(P, dp, yMid, W = Infinity, at = null, G = {}, all = false) {
+// One side's dots → the braille line nearest the band's middle (or the line we were already following, lineY).
+function lineOf(P, dp, yMid, W = Infinity, at = null, G = {}, all = false, lineY = null) {
   if (P.length < 4) return null;
   const a = fitAngle(P, dp), ca = Math.cos(a), sa = Math.sin(a);
   const Q = P.map((p) => ({ x: ca * p.x + sa * p.y, y: -sa * p.x + ca * p.y, a: p.a, v: p.v, src: p }));
   const ys = Q.map((q) => q.y);
   const rows = rowsOf(ys, dp);
   const mid = ca * yMid; // close enough for small tilts
+  const prev = lineY != null ? ca * lineY : null;
   let lines = linesOf(rows, dp, ys);
   if (!lines.length) return null;
   const count = (l) => Q.filter((q) => l.some((y) => Math.abs(q.y - y) < dp * 0.35)).length;
@@ -415,8 +416,13 @@ function lineOf(P, dp, yMid, W = Infinity, at = null, G = {}, all = false) {
     }
     return out;
   }
-  // The line with the most dots, favouring the band's middle.
-  const weight = (l) => count(l) * Math.exp(-(((l[1] - mid) / (1.5 * dp)) ** 2));
+  // The line with the most dots, favouring the band's middle — and sticking to the previously tracked line (prev)
+  // while it stays in the band so a slight vertical drift doesn't snap to the line above or below.
+  const weight = (l) => {
+    const center = Math.exp(-(((l[1] - mid) / (1.5 * dp)) ** 2));
+    const sticky = prev != null ? 1.15 * Math.exp(-(((l[1] - prev) / (1.2 * dp)) ** 2)) : 0;
+    return count(l) * (center + sticky);
+  };
   const L = lines.reduce((b, l) => (weight(l) > weight(b) ? l : b));
   return readLineAt(Q, L, a, dp, W, at, G);
 }
@@ -581,7 +587,7 @@ function bestReading(str) {
  * dots of the other side), minC (contrast below which nothing is looked for), minLike (least braille-likeness
  * that counts as a reading).
  */
-export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 0.1, nf = 0.35, tf = 0.35, work = 22, side = 0, ...G } = {}) {
+export function readLine(img, w, h, { dp = h / 4, light = null, lineY = null, rf = 0.17, sf = 0.1, nf = 0.35, tf = 0.35, work = 22, side = 0, ...G } = {}) {
   // Work at about 16–22 px between dots: big enough to see, small enough to be quick.
   const scale = Math.min(1, work / dp);
   let W = w, H = h, g;
@@ -631,7 +637,7 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   const back = (p) => ({ x: p.x / scale, y: p.y / scale });
   const sides = [1, -1].map((sign) => {
     const P = found.filter((p) => p.v * sign > 0).map((p) => ({ x: p.x, y: p.y, a: p.a, v: p.v }));
-    const line = lineOf(P, d, H / 2, W, (x, y) => sign * sample(rArr, W, H, x, y), G);
+    const line = lineOf(P, d, H / 2, W, (x, y) => sign * sample(rArr, W, H, x, y), G, false, lineY != null ? lineY * scale : null);
     const reading = line ? bestReading(uni(line.cells)) : null;
     // How much of every line in view reads as words (cells weighted), unless G.ctx is false.
     let ctx = null;
@@ -655,7 +661,7 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   const lightOut = front.sign > 0 ? th : th + Math.PI;
   // Nothing read at the guessed dot size: try a size smaller and a size larger before giving up.
   if (!front.line && !G.again && G.retry !== 0) {
-    for (const k of [0.75, 1.33]) { const o = readLine(img, w, h, { dp: dp * k, light, rf, sf, nf, tf, work, side, ...G, again: 1 }); if (o.ok) return o; }
+    for (const k of [0.75, 1.33]) { const o = readLine(img, w, h, { dp: dp * k, light, lineY, rf, sf, nf, tf, work, side, ...G, again: 1 }); if (o.ok) return o; }
   }
   const dots = found.map((p) => ({ ...back(p), front: p.v * front.sign > 0 }));
   const minC = G.minC ?? 5.0;
@@ -741,7 +747,7 @@ export class LineTracker {
   add(cells, C, y, width = Infinity, q = null) {
     if (!cells.length) return this.result();
     const k = this.keep;
-    if (!this.slots.length || Math.abs(y - this.y) > C * 0.6 || Math.abs(C - this.C) > this.C * 0.15) this.reset();
+    if (!this.slots.length || Math.abs(y - this.y) > C || Math.abs(C - this.C) > this.C * 0.15) this.reset();
     if (this.slots.length) {
       // How far the line moved: the offset that best matches this frame's dots with the votes so far.
       const near = (x) => this.slots.reduce((b, s) => (Math.abs(s.x - x) < Math.abs(b.x - x) ? s : b));

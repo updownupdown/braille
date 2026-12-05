@@ -1287,6 +1287,22 @@ body.cam-open { overflow: hidden; }
   background-repeat: no-repeat; }
 .cam-band.weak { --c: #f0b34a; }
 .cam-band.lock { --c: var(--cam-mark); }
+/* Subtle centre sightline: side ticks and a faint rail to keep a long line centred while panning. */
+.cam-band::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(var(--c) 0 0) left center / 14px 2px,
+    linear-gradient(var(--c) 0 0) right center / 14px 2px,
+    linear-gradient(rgba(255, 255, 255, .22) 0 0) center / calc(100% - 36px) 1px;
+  background-repeat: no-repeat; opacity: .85; transition: opacity .2s; }
+.cam-band[data-drift="up"] { box-shadow: 0 0 0 200vmax rgba(13, 11, 10, .3), inset 0 3px 0 #f0b34a; }
+.cam-band[data-drift="down"] { box-shadow: 0 0 0 200vmax rgba(13, 11, 10, .3), inset 0 -3px 0 #f0b34a; }
+.cam-drift { display: none; position: absolute; left: 50%; transform: translateX(-50%); width: 28px; height: 18px;
+  border-radius: 999px; background: rgba(240, 179, 74, .92); color: #1d1a17; font-size: 12px; font-weight: 700;
+  line-height: 18px; text-align: center; box-shadow: 0 1px 4px rgba(0, 0, 0, .4); }
+.cam-band[data-drift="up"] .cam-drift { display: block; top: -11px; }
+.cam-band[data-drift="up"] .cam-drift::before { content: '↑'; }
+.cam-band[data-drift="down"] .cam-drift { display: block; bottom: -11px; }
+.cam-band[data-drift="down"] .cam-drift::before { content: '↓'; }
 .cam-marks { z-index: 2; pointer-events: none; }
 .cam-words { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
 /* One white bar over the line, a part per word with a thin line at each space: the word in its signs'

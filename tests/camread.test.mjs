@@ -175,3 +175,43 @@ test('rejects very low-contrast patterns even if noise aligns on a grid', () => 
   assert.equal(r.ok, false);
 });
 
+test('sticky lineY keeps reading the tracked line instead of jumping to a closer neighbour', () => {
+  // Two lines in one band: "hello world" slightly above centre (yMid = 56) and "good night" slightly closer to centre (yMid = 128) in h = 200.
+  const w = 700, h = 200, dp = 16, C = 40, dx = 16, amp = 24, rad = dp * 0.28;
+  const data = new Uint8ClampedArray(w * h);
+  const draw = (cellsStr, yMid) => {
+    const chars = [...cellsStr], xStart = Math.round((w - chars.length * C) / 2), yStart = Math.round(yMid - dp);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let add = 0;
+      for (let k = 0; k < chars.length; k++) {
+        const bits = chars[k].charCodeAt(0) - 0x2800;
+        if (!bits) continue;
+        for (let ci = 0; ci < 2; ci++) for (let ri = 0; ri < 3; ri++) {
+          if (!(bits >> (ri + 3 * ci) & 1)) continue;
+          const ddx = x - (xStart + k * C + ci * dx), ddy = y - (yStart + ri * dp);
+          if (ddx * ddx + ddy * ddy <= rad * rad * 9) add += amp * (-ddy / rad) * Math.exp(-(ddx * ddx + ddy * ddy) / (2 * rad * rad));
+        }
+      }
+      data[y * w + x] = Math.max(0, Math.min(255, Math.round(data[y * w + x] + add)));
+    }
+  };
+  data.fill(180);
+  draw('⠓⠑⠇⠇⠕⠀⠺⠕⠗⠇⠙', 58);
+  draw('⠛⠕⠕⠙⠀⠝⠊⠣⠞', 124); // closer to h/2 = 100
+  const noLock = readLine(data, w, h, { dp, work: 22, warps: [0] });
+  assert.ok(noLock.ok && noLock.reading.text.includes('good'), `expected closer centre line, got: ${noLock.reading?.text}`);
+  const locked = readLine(data, w, h, { dp, work: 22, warps: [0], lineY: 60 });
+  assert.ok(locked.ok && locked.reading.text.includes('hello'), `expected sticky lineY to hold top line, got: ${locked.reading?.text}`);
+});
+
+test('LineTracker holds a line across moderate vertical drift without resetting', () => {
+  const t = new LineTracker();
+  const cells = [{ x: 10, bits: 19 }, { x: 40, bits: 17 }, { x: 70, bits: 7 }];
+  for (let i = 0; i < 4; i++) t.add(cells, 30, 50, 200);
+  assert.equal(t.frames, 4);
+  // Drift vertically by 0.8 * C (24 px): same dots should stay tracked without resetting.
+  t.add(cells, 30, 74, 200);
+  assert.equal(t.frames, 5);
+});
+
+

@@ -93,7 +93,7 @@ export function openCamera() {
     <div class="cam-view">
       <video class="cam-video" playsinline muted autoplay></video>
       <canvas class="cam-marks" aria-hidden="true"></canvas>
-      <div class="cam-shade" aria-hidden="true"><div class="cam-band"></div></div>
+      <div class="cam-shade" aria-hidden="true"><div class="cam-band"><span class="cam-drift"></span></div></div>
       <div class="cam-words" aria-hidden="true"></div>
       <div class="cam-top">
         <p class="cam-hint" role="status"></p>
@@ -260,7 +260,8 @@ export function openCamera() {
     if (!dpSrc || misses > 6) { const guesses = [6, 4.5, 8]; dpSrc = L.sh / guesses[Math.floor(misses / 7) % 3]; if (misses > 20) misses = 0; }
     const k = Math.min(1, WORK / dpSrc);
     const { grey, cw, ch } = grab(L, k);
-    const r = await read(grey, cw, ch, { dp: dpSrc * k, light, ...LIVE });
+    const lineY = tracker.frames >= 2 && tracker.y ? tracker.y * k : null;
+    const r = await read(grey, cw, ch, { dp: dpSrc * k, light, lineY, ...LIVE });
     if (closed) return;
     const now = performance.now();
     if (r.ok) {
@@ -291,7 +292,7 @@ export function openCamera() {
   }
   function clear() {
     const c = marks.getContext('2d'); c.clearRect(0, 0, marks.width, marks.height);
-    wordsEl.innerHTML = ''; band.classList.remove('lock', 'weak'); steady = null; lastDraw = null;
+    wordsEl.innerHTML = ''; band.classList.remove('lock', 'weak'); delete band.dataset.drift; steady = null; lastDraw = null;
   }
   // The line as read: each dot glowing in its sign's colour, about the size of the embossed dot, and a white
   // bar above the line with each word over its own cells (see below). A dot seen in only some frames is paler;
@@ -307,11 +308,15 @@ export function openCamera() {
     if (marks.width !== Math.round(L.view.width * dpr) || marks.height !== Math.round(L.view.height * dpr)) { marks.width = Math.round(L.view.width * dpr); marks.height = Math.round(L.view.height * dpr); }
     const c = marks.getContext('2d');
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, L.view.width, L.view.height);
-    if (!fused.slots.length || !g.cells.length) { wordsEl.innerHTML = ''; band.classList.remove('lock'); steady = null; return []; }
+    if (!fused.slots.length || !g.cells.length) { wordsEl.innerHTML = ''; band.classList.remove('lock'); delete band.dataset.drift; steady = null; return []; }
     // Where the line crosses the band's left edge, its slant and dot spacing, smoothed unless the line jumped.
     const dpNow = g.dp / k, yNow = g.cells[0].y / k - (g.cells[0].x / k) * Math.tan(g.angle);
     if (!steady || Math.abs(yNow - steady.y) > dpNow || fused.frames < 2) steady = { y: yNow, a: g.angle, dp: dpNow, C: g.C / k };
     else { steady.y = 0.6 * steady.y + 0.4 * yNow; steady.a = 0.6 * steady.a + 0.4 * g.angle; steady.dp = 0.7 * steady.dp + 0.3 * dpNow; steady.C = 0.85 * steady.C + 0.15 * g.C / k; }
+    // Subtle drift cue when the tracked line nears the top or bottom edge of the band (with deadzone so it doesn't flicker).
+    const yRel = (g.rowsY[1] / k) / L.sh, curDrift = band.dataset.drift || '';
+    const nextDrift = yRel < (curDrift === 'up' ? 0.33 : 0.27) ? 'up' : yRel > (curDrift === 'down' ? 0.67 : 0.73) ? 'down' : '';
+    if (nextDrift) band.dataset.drift = nextDrift; else delete band.dataset.drift;
     const ca = Math.cos(steady.a), sa = Math.sin(steady.a), ta = Math.tan(steady.a), dp = steady.dp;
     // A point of a cell whose left column is at x along the line (band pixels) → the screen.
     const at = (x, col, row) => {
