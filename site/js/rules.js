@@ -53,7 +53,7 @@ export const MISTAKES = {
     ['ingredient', 'ing', 'Strong groupsigns', 'ing never starts a word. Here it is in + g.'],
     ['pothole', 'th', 'Strong groupsigns', 'The t and h are in different parts of the word (pot·hole), so th isn’t used.'],
     ['mishap', 'sh', 'Strong groupsigns', 'The s and h are in different parts of the word (mis·hap), so sh isn’t used.'],
-    ['mother', 'spell', null, 'Use a sign wherever one fits: mother has its own two-cell sign.'],
+    ['thinking', 'spell', null, 'Use strong signs wherever they fit: th + in + k + ing.'],
   ],
   g2lower: [
     ['eat', 'ea', 'Lower groupsigns', 'ea only goes in the middle of a word, never first or last.'],
@@ -65,6 +65,7 @@ export const MISTAKES = {
     ['lesson', 'less', 'Final-letter groupsigns', 'Final-letter signs never start a word.'],
     ['mental', 'ment', 'Final-letter groupsigns', 'ment is an ending; it never starts a word.'],
     ['today', 'day', 'Initial-letter contractions', 'today has its own shortform: t d.'],
+    ['mother', 'spell', null, 'Use a sign wherever one fits: mother has its own two-cell initial-letter sign.'],
     ['someone', 'spell', null, 'some and one both have initial-letter signs, inside words too.'],
   ],
   g2short: [
@@ -96,6 +97,14 @@ export function whyNot(p, g, at, word) {
   return `${p} isn’t used here: its letters belong to different parts of the word${end ? '' : ', or another sign comes first'}.`;
 }
 const GROUP_NAME = (g) => ({ 'Alphabetic wordsigns': 'wordsign', 'Strong wordsigns': 'wordsign', 'Lower wordsigns': 'wordsign', Shortforms: 'shortform', 'Initial-letter contractions': 'sign', 'Final-letter groupsigns': 'sign' })[g] || 'sign';
+const groupOf = (print, whole) => {
+  const entries = Object.entries(CONTRACTIONS);
+  if (whole) {
+    const ws = entries.find(([k, g]) => /wordsigns|Shortforms|Strong contractions|Initial-letter/.test(k) && g.items.some(([q]) => q === print));
+    if (ws) return ws[0];
+  }
+  return entries.find(([, g]) => g.items.some(([q]) => q === print))?.[0];
+};
 export function spotItems() {
   if (SPOT) return SPOT;
   const byWord = new Map();
@@ -134,7 +143,7 @@ export function spotItems() {
     const ps = translate(it.word, 'en', 2), cons = ps.filter((p) => p.kind === 'contraction');
     cons.forEach((p, k) => {
       const whole = p.print === it.word;
-      add(it.word, cellsOfParts(spellParts(it.word, k)), whole ? `“${it.word}” is written with its ${GROUP_NAME(Object.entries(CONTRACTIONS).find(([, g]) => g.items.some(([q]) => q === p.print))?.[0])}.` : `“${p.print}” has its own sign here, so it is used.`);
+      add(it.word, cellsOfParts(spellParts(it.word, k)), whole ? `“${it.word}” is written with its ${GROUP_NAME(groupOf(p.print, true))}.` : `“${p.print}” has its own sign here, so it is used.`);
     });
     if (cons.length > 1) add(it.word, cellsOfParts(spellParts(it.word)), 'That is Grade 1. Grade 2 uses a sign wherever the rules allow one.');
   }
@@ -170,7 +179,7 @@ export function wrongWays(word, grade) {
   }
   const cons = translate(word, 'en', 2).filter((p) => p.kind === 'contraction');
   cons.forEach((p, k) => {
-    const g = Object.entries(CONTRACTIONS).find(([, x]) => x.items.some(([q]) => q === p.print))?.[0];
+    const g = groupOf(p.print, p.print === word);
     add(cellsOfParts(spellParts(word, k)), p.print === word ? `“${word}” is written with its ${GROUP_NAME(g)}.` : `“${p.print}” has its own sign here, so it is used.`);
   });
   return out;

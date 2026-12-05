@@ -23,27 +23,28 @@ function pickVoice() {
 }
 if (synth) synth.addEventListener?.('voiceschanged', () => { voice = pickVoice(); });
 export const speechAvailable = () => !!synth;
+let pendingSay = [];
+function utter(text) {
+  const u = new SpeechSynthesisUtterance(String(text).replace(/·/g, ',').replace(/–/g, ' to '));
+  voice = voice || pickVoice(); if (voice) u.voice = voice;
+  u.lang = voice ? voice.lang : 'en-CA'; u.rate = 1.05;
+  synth.speak(u);
+}
 // Speaking replaces whatever is still being said, so feedback never queues up behind old prompts.
-export function speak(text, { force = false } = {}) {
+export function speak(text, { force = false, keepPending = false } = {}) {
+  if (!keepPending) pendingSay = [];
   if (!synth || !text || (!force && !setting('speech'))) return;
   try {
     synth.cancel();
-    const u = new SpeechSynthesisUtterance(String(text).replace(/·/g, ',').replace(/–/g, ' to '));
-    voice = voice || pickVoice(); if (voice) u.voice = voice;
-    u.lang = voice ? voice.lang : 'en-CA'; u.rate = 1.05;
-    synth.speak(u);
+    utter(text);
   } catch {}
 }
 // Speech only (a screen reader gets the same thing from focus or labels): new questions and prompts.
-// Queued behind any feedback still being spoken.
+// Queued behind any feedback still being spoken (or waiting in the announce buffer).
 export function say(text) {
   if (!synth || !text || !setting('speech')) return;
-  try {
-    const u = new SpeechSynthesisUtterance(String(text).replace(/·/g, ',').replace(/–/g, ' to '));
-    voice = voice || pickVoice(); if (voice) u.voice = voice;
-    u.lang = voice ? voice.lang : 'en-CA'; u.rate = 1.05;
-    synth.speak(u);
-  } catch {}
+  if (timer) { pendingSay.push(String(text)); return; }
+  try { utter(text); } catch {}
 }
 // After a question is redrawn, put focus on its prompt, but only for someone who was working inside it with the
 // keyboard or a screen reader (focus was in `root` and went away with the old question). A page that has just
@@ -60,7 +61,7 @@ export function refocus(root, target) {
   if (!target.hasAttribute('tabindex') && !/^(BUTTON|A|INPUT)$/.test(target.tagName)) target.tabIndex = -1;
   target.focus({ preventScroll: true });
 }
-export const stopSpeech =() => { try { if (synth) synth.cancel(); } catch {} };
+export const stopSpeech = () => { pendingSay = []; try { if (synth) synth.cancel(); } catch {} };
 
 // ---------- sounds (Settings: Sounds) ----------
 // Two soft tones made on the fly (no audio files): a rising pair for right, a low short note for wrong.
@@ -116,10 +117,13 @@ export function announce(text) {
   buf.push(String(text));
   clearTimeout(timer);
   timer = setTimeout(() => {
+    timer = 0;
     const msg = buf.join('. '); buf = [];
     const el = typeof document !== 'undefined' && document.getElementById('srLive');
     if (el) { el.textContent = ''; setTimeout(() => { el.textContent = msg; }, 30); }
-    speak(msg);
+    const queued = pendingSay; pendingSay = [];
+    speak(msg, { keepPending: true });
+    for (const s of queued) say(s);
   }, 120);
 }
 // Right or wrong: the sound and haptic (if on) play at once; the words go to the screen reader and speech.

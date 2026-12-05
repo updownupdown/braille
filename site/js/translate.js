@@ -5,7 +5,7 @@ import { LANG_INFO } from './data.js';
 
 import { chord } from './sixkey.js';
 
-import { $, bindRadios, cellHTML, dropdown, esc, icon, lineHTML, radios, setSub, setTitle, store, view, views } from './core.js';
+import { $, bindRadios, cellHTML, dropdown, esc, icon, lineHTML, overlayOpen, radios, setSub, setTitle, store, view, views } from './core.js';
 import { plateHTML } from './learn.js';
 import { closeCamera, openCamera } from './camera.js';
 // ---------- translate ----------
@@ -19,7 +19,10 @@ export function dirIcon(dir) {
 }
 views.translate = (q) => {
   const LOPTS = [['en1', 'English (Grade 1)', 'English'], ['en2', 'English (Grade 2)', 'English'], ['fr', 'Français', 'Other languages'], ['es', 'Español', 'Other languages'], ['de', 'Deutsch', 'Other languages'], ['ru', 'Русский', 'Other languages'], ['el', 'Ελληνικά', 'Other languages']];
-  let mode = q.get('lang') ? (q.get('lang') === 'en' ? 'en2' : q.get('lang')) : store.get('trMode', 'en2');
+  const validModes = new Set(LOPTS.map(([v]) => v));
+  const qLang = q.get('lang');
+  const cand = qLang ? (qLang === 'en' ? 'en2' : qLang) : store.get('trMode', 'en2');
+  let mode = validModes.has(cand) ? cand : 'en2';
   const initial = q.get('text') || store.get('trText', 'Welcome to Canada. The washroom is on floor 2.');
   setTitle('Translate');
   let dir = q.get('dir') === 'dots' ? 'dots' : q.get('text') ? 'text' : store.get('trDir', 'text');
@@ -56,14 +59,15 @@ views.translate = (q) => {
     const asSign = store.get('trView', 'line') === 'sign' && inp.value.trim();
     $('#trOut').classList.toggle('as-sign', !!asSign);
     $('#trOut').innerHTML = asSign ? `<div class="sign-gallery tr-sign">${plateHTML(inp.value.trim(), lang, grade)}</div>` : lineHTML(parts);
-    if (asSign) $('.plate', $('#trOut')).onclick = (e) => e.currentTarget.classList.toggle('decoded');
+    if (asSign) $('.plate', $('#trOut')).onclick = (e) => { const on = e.currentTarget.classList.toggle('decoded'); e.currentTarget.setAttribute('aria-pressed', String(on)); };
     $('#trOut').dataset.uni = unicodeOf(parts);
     store.set('trMode', mode); store.set('trText', inp.value);
   };
   const exLang = () => (mode.startsWith('en') ? 'en' : mode);
   const syncDD = () => {
     dropdown($('#langDD'), { lead: 'globe', options: LOPTS.map(([v, l, g]) => ({ value: v, label: l, group: g })), value: mode, onChange: (v) => { mode = v; render(); syncDD(); } });
-    dropdown($('#exDD'), { label: 'Examples', plain: true, options: LANG_INFO[exLang()].phrases.map((p) => ({ value: p, label: p })), value: null, onChange: (v) => { inp.value = v; render(); } });
+    const phrases = (LANG_INFO[exLang()] || LANG_INFO.en).phrases;
+    dropdown($('#exDD'), { label: 'Examples', plain: true, options: phrases.map((p) => ({ value: p, label: p })), value: null, onChange: (v) => { inp.value = v; render(); } });
   };
   inp.oninput = render;
   bindRadios($('.tr-view'), (k, v) => { store.set('trView', v); render(); });
@@ -78,11 +82,12 @@ views.translate = (q) => {
   const onKey = (e) => { if (dir === 'dots' && dotsKey) dotsKey(e); };
   const onKeyUp = (e) => { if (dir === 'dots' && dotsKeyUp) dotsKeyUp(e); };
   document.addEventListener('keydown', onKey); document.addEventListener('keyup', onKeyUp);
-  return () => { closeCamera(); document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); };
+  return () => { closeCamera(); if (dotsOff) { dotsOff(); dotsOff = null; } document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); };
 };
 // Braille to text: tap dots across one or more cells along the bottom; the likeliest readings are listed above, best first.
-export let dotsKey = null, dotsKeyUp = null, dotsClear = null, dotsSet = null;
+export let dotsKey = null, dotsKeyUp = null, dotsClear = null, dotsSet = null, dotsOff = null;
 export function dotsEditor(root) {
+  if (dotsOff) dotsOff();
   let cells = store.get('trDots', [[5], [1, 2, 4]]);
   if (!Array.isArray(cells) || !cells.length) cells = [[]];
   let cur = cells.length - 1; // keyboard input goes to the last cell
@@ -129,9 +134,10 @@ export function dotsEditor(root) {
   const KEYS = { f: 1, d: 2, s: 3, j: 4, k: 5, l: 6 };
   // Six-key mode: a chord fills the current cell (or a new one after a filled cell) and the next chord goes after it.
   const six = chord((ds) => { if (cells[cur].length) { cells.splice(cur + 1, 0, []); cur++; } cells[cur] = ds.map(Number); save(); draw(); });
-  dotsKeyUp = (e) => { if (six && !(e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) six.up(e); };
+  dotsOff = () => six.off();
+  dotsKeyUp = (e) => { if (six && !overlayOpen() && !(e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) six.up(e); };
   dotsKey = (e) => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.metaKey || e.ctrlKey) return;
+    if (overlayOpen() || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
     if (six && six.down(e)) return;
     const n = KEYS[e.key.toLowerCase()];
     if (n) { const d = cells[cur]; cells[cur] = d.includes(n) ? d.filter((x) => x !== n) : [...d, n]; save(); draw(); }

@@ -5,11 +5,11 @@ import { letterPad, paintTyped, typeHint } from './games.js';
 import { COMMON_WORDS } from './wordlist.js';
 
 import { PHRASES, signLine, numberLine, formatLine, FORMAT_KINDS, FORMAT_NAMES, FORMAT_OK } from './phrases.js';
-import { chord } from './sixkey.js';
+import { chord, sixKeyOn } from './sixkey.js';
 import { PASSAGES } from './passages.js';
 import { G2_EXAMPLES } from './g2examples.js';
-import { G2_EXAMPLE, G2_START, SHORT_SPELL, grp, setPeek } from './learn.js';
-import { $, $$, INDICATORS, S, announce, reducedMotion, bindRadios, cellHTML, cellsHTML, crowHTML, dropdown, esc, helpBtn, icon, kindOf, lblTag, level, markMulti, mastery, mirror, openSheet, radios, setS, setSub, setTitle, sheet, shuffle, spanOf, store, view, views } from './core.js';
+import { G2_EXAMPLE, G2_LESSONS, G2_START, SHORT_SPELL, grp, setPeek } from './learn.js';
+import { $, $$, INDICATORS, S, announce, reducedMotion, bindRadios, cellHTML, cellsHTML, crowHTML, dropdown, esc, helpBtn, icon, kindOf, lblTag, level, markMulti, mastery, mirror, openSheet, overlayOpen, radios, setS, setSub, setTitle, shuffle, spanOf, store, view, views } from './core.js';
 import { logDay, openStats } from './home.js';
 import { feedback, haptic, cellsLabel, say, refocus, nativeKey } from './a11y.js';
 import { spotItems } from './rules.js';
@@ -135,7 +135,11 @@ export function autoPick(pre, scope, lastKey) {
   // Before showing a sign as new, check what you already know of it from other practice and lessons.
   if (fresh && learning < AUTO_NEW_AT_ONCE) {
     const m = mastery(), other = pre === 'w:' ? 'r:' : 'w:', done = store.get('learnDone', []);
-    const lesson = (x) => (done.includes('alphabet') && x.kind === 'letter') || (done.includes('numbers') && ['digit', 'punct', 'indicator'].includes(x.kind)) || (done.includes('grade2') && x.src === 'start');
+    const g2Done = new Set(done.flatMap((k) => (G2_LESSONS[k] ? G2_LESSONS[k][1] : [])));
+    const lesson = (x) => (done.includes('alphabet') && x.kind === 'letter')
+      || (done.includes('numbers') && ['digit', 'punct', 'indicator'].includes(x.kind))
+      || (done.includes('grade2') && x.src === 'start')
+      || (x.grp && g2Done.has(x.grp));
     let n = learning, changed = false;
     while (fresh && n < AUTO_NEW_AT_ONCE) {
       const a = m[pre + fresh.key] || 0, b = m[other + fresh.key] || 0;
@@ -157,11 +161,20 @@ export function autoPick(pre, scope, lastKey) {
   const tied = pool.filter((x) => due(x) === best);
   return tied[Math.floor(Math.random() * tied.length)];
 }
+// True when every sign in this Auto scope has been met and none are due until a future day.
+export function autoAhead(pre, scope) {
+  const st = autoState(pre), list = autoList(scope);
+  if (!list.length || list.some((x) => !st.s[x.key])) return false;
+  const today = dayNum();
+  return list.every((x) => { const [, , d] = st.s[x.key]; return d != null && d > today; });
+}
 export function autoMeet(pre, key) { const st = autoState(pre); if (!st.s[key]) st.s[key] = [0, st.turn]; autoSave(pre, st); }
 export function autoResult(pre, key, ok) {
   const st = autoState(pre);
   st.turn++;
-  const box = ok ? Math.min(AUTO_GAP.length - 1, ((st.s[key] || [0])[0]) + 1) : 0;
+  const cur = (st.s[key] || [0])[0];
+  // Well-known signs (box 4+) step back two boxes on a miss instead of losing all progress.
+  const box = ok ? Math.min(AUTO_GAP.length - 1, cur + 1) : (cur >= 3 ? Math.max(1, cur - 2) : 0);
   st.s[key] = [box, st.turn + (ok ? AUTO_GAP[box] : 2)];
   if (ok && AUTO_DAYS[box]) st.s[key].push(dayNum() + AUTO_DAYS[box]);
   autoSave(pre, st);
@@ -351,7 +364,7 @@ views.practice = (q, sub) => {
   const mode = MODES[sub] ? sub : store.get('pmode', 'read');
   store.set('pmode', mode); store.set('pvisited', true);
   setTitle('Practice');
-  setSub(`<div class="seg radios modes" role="radiogroup">${Object.entries(MODES).map(([k, v]) => `<a role="radio" aria-checked="${k === mode}" class="${k === mode ? 'on' : ''}" href="#/practice/${k}">${icon(k, 20)}<span>${v}</span></a>`).join('')}</div>`);
+  setSub(`<nav class="seg modes" aria-label="Practice modes">${Object.entries(MODES).map(([k, v]) => `<a${k === mode ? ' aria-current="page" class="on"' : ''} href="#/practice/${k}">${icon(k, 20)}<span>${v}</span></a>`).join('')}</nav>`);
   helpBtn.hidden = false;
   helpBtn.onclick = () => openSheet(`<div class="help">${helpHTML(mode)}</div>`, { title: MODES[mode] });
   view.innerHTML = `<div class="practice-wrap mode-${mode}"><div class="picker" id="picker"></div><div id="modeBody"></div></div>`;
@@ -369,7 +382,8 @@ export function quizMode(mode, q) {
   const m = mastery();
   // Practice runs in rounds of ROUND_LEN scored questions, then shows a summary (see renderSummary).
   const newRound = () => ({ n: 0, right: 0, best: 0, run: 0, met: 0, start: activeNow(), log: [] });
-  let round = newRound(), queue = [];
+  let round = newRound(), queue = [], nextTimer = 0;
+  const scheduleNext = (ms) => { clearTimeout(nextTimer); nextTimer = setTimeout(next, ms); };
   const rlen = () => round.len || ROUND_LEN;
   const picker = $('#picker'), body = $('#modeBody');
   if (mode !== 'words') helpBtn.onclick = () => openSheet(practiceHelp(mode, state.cat, state.set), { title: helpTitle(state.cat, state.set) });
@@ -377,8 +391,9 @@ export function quizMode(mode, q) {
     ${mode === 'words' ? `<div class="w-score" id="wScore"></div><div id="wkb"></div>` : `<div class="below-stage">
       <div class="mastery-h"><span class="m-line"><span id="pRound"></span><span class="m-part">Known: <b id="known">0</b> of <b id="kTotal">0</b></span><span id="mLearn"></span></span><a class="st-link" href="#/practice/stats" data-stats>Stats</a><button type="button" class="m-more" id="mMore" aria-expanded="false" aria-label="Show all" hidden>${icon('chevron', 20)}</button></div>
       <div class="mastery" id="mastery" role="list" aria-label="Signs in this set"></div>
+      <p class="pl-link" id="aheadNote" hidden>All caught up for today — reviewing ahead.</p>
       <p class="pl-link" id="plLink" hidden>Know braille already? <a href="#/practice/place">Take the placement check</a></p>
-      <p class="kb-hint">${mode === 'read' ? 'Keys: press the answer, or <b>1</b>–<b>4</b> for the choices. <b>Enter</b> moves on after a new sign.' : 'Keys: <b>F D S</b> and <b>J K L</b> are dots 1 2 3 and 4 5 6.'}</p>
+      <p class="kb-hint">${mode === 'read' ? 'Keys: press the answer, or <b>1</b>–<b>4</b> for the choices. <b>Enter</b> moves on after a new sign.' : 'Keys: <b>F D S</b> and <b>J K L</b> are dots 1 2 3 and 4 5 6. <b>Backspace</b> clears.'}</p>
     </div>`}`;
   const stage = $('#stage');
   const pre = mode === 'write' ? 'w:' : 'r:';
@@ -418,11 +433,11 @@ export function quizMode(mode, q) {
   }
   const saveSel = () => store.set('psel', { cat: state.cat, set: state.set });
   bindRadios(picker, (k, v) => {
-    if (k === 'wgrade') { state.wgrade = Number(v); store.set('pwgrade', state.wgrade); round = newRound(); queue = []; wScore(); next(); return; }
-    if (k === 'wlen') { state.wlen = v; store.set('pwlen', v); wordDeck = deck(COMMON_WORDS.filter(WORD_LEN[v][1])); round = newRound(); queue = []; wScore(); next(); return; }
+    if (k === 'wgrade') { clearTimeout(nextTimer); state.wgrade = Number(v); store.set('pwgrade', state.wgrade); round = newRound(); queue = []; wScore(); next(); return; }
+    if (k === 'wlen') { clearTimeout(nextTimer); state.wlen = v; store.set('pwlen', v); wordDeck = deck(COMMON_WORDS.filter(WORD_LEN[v][1])); round = newRound(); queue = []; wScore(); next(); return; }
     state.cat = v; state.set = setsFor(v)[0][0]; saveSel(); renderPicker(); restart();
   });
-  function restart() { state.last = null; round = newRound(); queue = []; renderMastery(); next(); }
+  function restart() { clearTimeout(nextTimer); state.last = null; round = newRound(); queue = []; renderMastery(); next(); }
   // Pills for every symbol in the set, collapsed to four rows with a fade; the chevron only shows when there is more.
   let mOpen = store.get('mOpen', false);
   function renderMastery() {
@@ -437,6 +452,7 @@ export function quizMode(mode, q) {
     const learning = it.filter((x) => { const l = level(score(x.key)); return l > 0 && l < 4; }).length;
     // Early in Auto, offer the placement check so people who know some braille can skip ahead.
     const pl = $('#plLink'); if (pl) pl.hidden = !(auto() && it.length < 12);
+    const ah = $('#aheadNote'); if (ah) ah.hidden = !(auto() && autoAhead(pre, state.set));
     $('#mLearn').innerHTML = learning ? `<span class="m-part">Learning: <b>${learning}</b></span>` : ''; $('#kTotal').textContent = auto() ? autoList(state.set).length : it.length;
     fitMastery(); requestAnimationFrame(fitMastery);
   }
@@ -489,7 +505,7 @@ export function quizMode(mode, q) {
 
   // Auto: a new sign is shown with its answer before it is asked.
   function renderIntro(item) {
-    state.last = item;
+    state.last = item; state.chord = null;
     stage.classList.remove('glow-good', 'glow-bad');
     const wc = mode === 'read' ? wordContext(item) : null;
     stage.innerHTML = `<div class="intro">
@@ -507,7 +523,7 @@ export function quizMode(mode, q) {
   }
 
   function renderRead() {
-    const item = takeItem(); if (!item) return; state.last = item; state.firstTry = true; state.shownAt = activeNow(); state.wrongAns = null;
+    const item = takeItem(); if (!item) return; state.last = item; state.firstTry = true; state.shownAt = activeNow(); state.wrongAns = null; state.chord = null;
     if (item.spot) return renderSpot(item);
     stage.classList.remove('glow-good', 'glow-bad');
     let pool = items().filter((x) => x.key !== item.key);
@@ -530,11 +546,16 @@ export function quizMode(mode, q) {
       state.wrongAns = ok ? null : (opts.find((o) => o.key === btn.dataset.k) || {}).answer;
       result(ok, item); glow(ok);
       btn.classList.add(ok ? 'right' : 'wrong');
-      if (ok) setTimeout(next, 650);
+      if (ok) scheduleNext(650);
       // After a second miss, outline the right answer; it still has to be tapped to move on.
       else if (++misses >= 2) { const r = $$('.choice', stage).find((b) => b.dataset.k === item.key); if (r) { r.classList.add('reveal'); announce(`The answer is ${item.answer}`); } }
     };
     stage.onclick = (e) => choose(e.target.closest('.choice'));
+    state.chord = (ds, cell, letter) => {
+      const btns = $$('.choice', stage);
+      const o = opts.find((x) => x.cells === cell) || (letter && opts.find((x) => x.answer === letter));
+      if (o) choose(btns.find((b) => b.dataset.k === o.key));
+    };
     state.key = (e) => {
       const btns = $$('.choice', stage);
       if (/^[1-4]$/.test(e.key) && !opts.some((o) => /^[0-9]$/.test(o.answer))) return choose(btns[Number(e.key) - 1]);
@@ -546,6 +567,7 @@ export function quizMode(mode, q) {
   // Spot the right brailling: a print word and two to four brailled versions; only one follows UEB.
   // Cells are plain (no colour coding, no print); once answered, the reason for the trap is shown under the choices.
   function renderSpot(item) {
+    state.chord = null;
     stage.classList.remove('glow-good', 'glow-bad');
     const sp = item.spot;
     const opts = shuffle([{ cells: sp.right, ok: true }, ...shuffle(sp.wrongs).slice(0, 3)]);
@@ -609,7 +631,7 @@ export function quizMode(mode, q) {
       ok[ci] = on[ci].size === w.size && [...w].every((d) => on[ci].has(d)); paint(ci);
       if (ok[ci] && !was && targets.length > 1 && !ok.every(Boolean)) { haptic('right'); announce(`Cell ${ci + 1} done`); }
       // After "Show me", stay three times as long so the answer can sink in.
-      if (ok.every(Boolean)) { done = true; result(true, item); glow(true); setTimeout(next, shown ? 2250 : 750); }
+      if (ok.every(Boolean)) { done = true; result(true, item); glow(true); scheduleNext(shown ? 2250 : 750); }
     };
     const tog = (ci, d) => {
       if (done) return;
@@ -629,13 +651,33 @@ export function quizMode(mode, q) {
       targets.forEach((t, ci) => evaluate(ci, 0));
       announce(`${item.answer} is ${cellsLabel(item.cells)}`);
     };
+    // Six-key chord: enter a whole cell at once.
+    state.chord = (ds, cell) => {
+      if (done) return;
+      const ci = Math.max(0, ok.indexOf(false));
+      if (cell === targets[ci]) { on[ci] = new Set(ds); evaluate(ci, 0); return; }
+      on[ci] = new Set(ds); paint(ci);
+      result(false, item); glow(false);
+      pads[ci].classList.remove('bad'); void pads[ci].offsetWidth; pads[ci].classList.add('bad');
+    };
     const KEYS = { f: 1, d: 2, s: 3, j: 4, k: 5, l: 6 };
-    state.key = (e) => { const d = KEYS[e.key.toLowerCase()]; if (!d) return; const ci = Math.max(0, ok.indexOf(false)); tog(ci, d); };
+    state.key = (e) => {
+      if (done) return;
+      if (e.key === 'Backspace') {
+        const ci = Math.max(0, ok.indexOf(false));
+        if (on[ci].size) { e.preventDefault(); on[ci].clear(); paint(ci); }
+        return;
+      }
+      if (sixKeyOn()) return;
+      const d = KEYS[e.key.toLowerCase()]; if (!d) return;
+      e.preventDefault();
+      const ci = Math.max(0, ok.indexOf(false)); tog(ci, d);
+    };
   }
 
   function renderWords() {
     const word = queue.length ? queue.shift() : wordDeck();
-    state.last = word; state.firstTry = true; state.shownAt = activeNow(); state.wrongAns = null;
+    state.last = word; state.firstTry = true; state.shownAt = activeNow(); state.wrongAns = null; state.chord = null;
     stage.classList.remove('glow-good', 'glow-bad');
     const cells = toCells(translate(word, 'en', state.wgrade));
     let done = false, hinting = false;
@@ -659,7 +701,7 @@ export function quizMode(mode, q) {
     const paint = (v, solved = false) => { paintTyped(lbls, cells, v, solved); markSlots(lbls, cells, solved); };
     const check = () => {
       if (done) return;
-      if (wpad.value === target) { done = true; result(true, {}); glow(true); paint('', true); setTimeout(next, 900); }
+      if (wpad.value === target) { done = true; result(true, {}); glow(true); paint('', true); scheduleNext(900); }
       else paint(wpad.value);
     };
     // A wrong letter doesn't move on: it stays red in its slot and the next key typed replaces it.
@@ -676,7 +718,7 @@ export function quizMode(mode, q) {
       state.firstTry = false; hinting = true;
       typeHint(wpad, target, (fin) => { if (fin) { hinting = false; check(); } else paint(wpad.value); }, () => done || state.last !== word);
     };
-    $('#skip').onclick = () => { if (done) return; done = true; if (state.firstTry) result(false, {}); paint('', true); announce(`The word was ${word}`); setTimeout(next, 1300); };
+    $('#skip').onclick = () => { if (done) return; done = true; if (state.firstTry) result(false, {}); paint('', true); announce(`The word was ${word}`); scheduleNext(1300); };
     state.key = null;
   }
   // Draw's prompt: as big as it fits on one line beside the Show me button. A long name ("grade 1 symbol") on a
@@ -727,12 +769,14 @@ export function quizMode(mode, q) {
   }
   let dead = false;
   function next() {
+    clearTimeout(nextTimer);
     if (dead) return;
     if (round.n >= rlen()) return renderSummary();
     ({ read: renderRead, write: renderWrite, words: renderWords })[mode]();
   }
   // End of a round: score, a few facts, then the signs worth another look (misses first, then the slowest).
   function renderSummary() {
+    state.chord = null;
     stage.classList.remove('glow-good', 'glow-bad'); haptic('done');
     const secs = Math.round((activeNow() - round.start) / 1000);
     const cellsOf = (x) => (mode === 'words' ? toCells(translate(x, 'en', state.wgrade)).map((c) => c.cell).join('') : x.cells);
@@ -774,10 +818,10 @@ export function quizMode(mode, q) {
     if (mode === 'words') { wOnInput = () => {}; wOnEnter = () => go(); }
     if (mode === 'words') wScore(); else renderMastery();
   }
-  // Six-key input in Guess: a chord spelling one of the answers picks it (Draw already uses F D S J K L for its dots).
-  const six = mode === 'read' ? chord((ds, cell, letter) => { if (letter && state.key) state.key({ key: letter, preventDefault() {} }); }) : null;
-  const onKey = (e) => { if (e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey || !sheet.hidden || nativeKey(e)) return; if (six && six.down(e)) return; state.key && state.key(e); };
-  const onKeyUp = (e) => { if (six && sheet.hidden) six.up(e); };
+  // Six-key input in Guess and Draw: a chord matches the whole cell directly (contractions, punctuation and letters).
+  const six = (mode === 'read' || mode === 'write') ? chord((ds, cell, letter) => { if (state.chord) state.chord(ds, cell, letter); }) : null;
+  const onKey = (e) => { if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey || overlayOpen() || nativeKey(e)) return; if (six && state.chord && six.down(e)) return; state.key && state.key(e); };
+  const onKeyUp = (e) => { if (six && !overlayOpen()) six.up(e); };
   document.addEventListener('keyup', onKeyUp);
   const onSet = (e) => {
     if (e.detail === 'mastery') { Object.keys(m).forEach((k) => delete m[k]); renderMastery(); }
@@ -789,7 +833,7 @@ export function quizMode(mode, q) {
   window.addEventListener('resize', onResize);
   document.fonts?.ready.then(() => { if (!dead) onResize(); });
   renderPicker(); renderMastery(); wScore(); next();
-  return () => { dead = true; if (wpad) wpad.off(); document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); window.removeEventListener('settings', onSet); window.removeEventListener('resize', onResize); };
+  return () => { dead = true; clearTimeout(nextTimer); if (six) six.off(); if (wpad) wpad.off(); document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); window.removeEventListener('settings', onSet); window.removeEventListener('resize', onResize); };
 }
 // ---------- sweep ----------
 export function sweepMode(q) {

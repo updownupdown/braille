@@ -9,7 +9,7 @@ import { translate, unicodeOf, toDots } from './braille.js';
 import { COMMON_WORDS } from './wordlist.js';
 import { PHRASES, formatLine } from './phrases.js';
 import { chord, sixKeyOn } from './sixkey.js';
-import { $, $$, cellHTML, esc, radios, bindRadios, shuffle, store, sheet } from './core.js';
+import { $, $$, cellHTML, esc, overlayOpen, radios, bindRadios, shuffle, store } from './core.js';
 import { announce, feedback, cue, haptic, cellLabel, say, refocus, reducedMotion } from './a11y.js';
 import { logDay } from './home.js';
 import { activeNow } from './clock.js';
@@ -54,7 +54,7 @@ export function composeMode(q) {
   // t0: the first dot or cell of the line; helped: a hint or a peek was used; sixUsed: a cell came from six-key typing.
   // landing: cells ("word:cell") still flying up from the pad, kept hidden in the line until they arrive.
   const landing = new Set();
-  let text = '', words = [], wi = 0, ci = 0, pad = new Set(), bad = 0, slips = 0, done = false, t0 = 0, helped = false, sixUsed = false;
+  let text = '', words = [], wi = 0, ci = 0, pad = new Set(), bad = 0, slips = 0, done = false, t0 = 0, helped = false, sixUsed = false, hintTimer = 0;
   const want = () => words[wi]?.cells[ci];
   // Peeking at the cheat sheet mid-line counts like a hint: not right first time, and the speed isn't a best.
   setPeek(() => [grade, src === 'formats' ? 'numbers' : grade === 2 ? null : 'letters'], () => { if (!done) { slips++; helped = true; } });
@@ -63,6 +63,7 @@ export function composeMode(q) {
     $('#cwScore').innerHTML = `<span>Right first time: <b>${stats.right}</b> of ${stats.total}</span>${stats.wpm ? `<span>Speed: <b>${stats.wpm}</b> words a minute${!stats.counts ? ' (with help, so not a best)' : stats.wpm >= b ? ' · new best' : ''}</span>` : ''}${b ? `<span>Best${stats.six ? ' (six-key)' : ''}: <b>${b}</b></span>` : ''}`;
   };
   function start() {
+    clearTimeout(hintTimer);
     text = textFor(src); words = composeWords(text, grade);
     landing.clear(); $$('.cw-fly').forEach((f) => f.remove());
     wi = 0; ci = 0; pad = new Set(); bad = 0; slips = 0; done = false; t0 = 0; helped = false; sixUsed = false;
@@ -137,6 +138,7 @@ export function composeMode(q) {
   }
   // A cell is right: add it, step past the end of the word (the space is written for you), maybe finish.
   function accept() {
+    clearTimeout(hintTimer);
     const cell = want(), go = flyUp(cell, `${wi}:${ci}`);
     pad = new Set(); bad = 0; ci++;
     let msg = `Right, ${cellLabel(cell)}`;
@@ -177,17 +179,19 @@ export function composeMode(q) {
   }
   function hint() {
     if (done) return;
+    clearTimeout(hintTimer);
     slips++; helped = true; t0 = t0 || activeNow(); pad = new Set(toDots(want()));
     paint(); announce(`Hint: ${cellLabel(want())}`);
-    setTimeout(() => { if (!done && stage.isConnected) accept(); }, 700);
+    hintTimer = setTimeout(() => { if (!done && stage.isConnected) accept(); }, 700);
   }
   function finish() {
+    clearTimeout(hintTimer);
     done = true; pad = new Set(); bad = 0; stage.classList.add('finished');
     const ok = !slips;
     stats.total++; if (ok) stats.right++; logDay();
     // Words a minute for this line; a new best only counts without hints or peeks, and after at least two seconds.
-    const secs = (activeNow() - t0) / 1000, n = text.trim().split(/\s+/).length;
-    stats.wpm = Math.max(1, Math.round(n / (secs / 60))); stats.six = sixUsed; stats.counts = !helped && secs >= 2;
+    const rawSecs = t0 ? Math.max(0, (activeNow() - t0) / 1000) : 0, secs = Math.max(1, rawSecs), n = text.trim().split(/\s+/).length;
+    stats.wpm = Math.max(1, Math.round(n / (secs / 60))); stats.six = sixUsed; stats.counts = !helped && rawSecs >= 2;
     if (stats.counts) { const k = speedKey(grade, sixUsed); if (stats.wpm > store.get(k, 0)) store.set(k, stats.wpm); }
     score();
     paint();
@@ -202,18 +206,19 @@ export function composeMode(q) {
     if (b.dataset.d) { const d = Number(b.dataset.d); if (!done && !pad.has(d)) haptic('dot'); return toggle(d); }
     ({ cwHint: hint, cwSkip: start, cwNext: start })[b.id]?.();
   });
-  // Keyboard: F D S J K L toggle the dots (or, with six-key typing on, a chord writes a whole cell). Enter: next.
+  // Keyboard: F D S J K L toggle the dots (or, with six-key typing on, a chord writes a whole cell). Backspace clears. Enter: next.
   const KEYS = { f: 1, d: 2, s: 3, j: 4, k: 5, l: 6 };
   const six = chord((ds, cell) => whole(cell));
   const onKey = (e) => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey || !sheet.hidden) return;
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey || overlayOpen()) return;
     if (done) { if (e.key === 'Enter' && !e.target.closest?.('button')) { e.preventDefault(); start(); } return; }
+    if (e.key === 'Backspace') { if (pad.size) { e.preventDefault(); pad = new Set(); bad = 0; paint(); } return; }
     if (six.down(e)) return;
     const d = KEYS[e.key.toLowerCase()];
     if (d && !sixKeyOn()) { e.preventDefault(); toggle(d); }
   };
-  const onKeyUp = (e) => { if (sheet.hidden) six.up(e); };
+  const onKeyUp = (e) => { if (!overlayOpen()) six.up(e); };
   document.addEventListener('keydown', onKey); document.addEventListener('keyup', onKeyUp);
   score(); start();
-  return () => { document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); };
+  return () => { clearTimeout(hintTimer); six.off(); document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); };
 }

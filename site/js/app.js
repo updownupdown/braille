@@ -10,7 +10,8 @@ import { SCIENCE_SYMBOLS, LANG_INFO, SYSTEMS, HISTORY, SIGN_REGIONS } from './da
 import { GAMES, GAME_GROUPS, gameStore, gameDataReady, loadGameData } from './games.js';
 
 import { announce } from './a11y.js';
-import { $, $$, titleCase, DICT, SEC_OF_GROUP, applySettings, bindRadios, cellsHTML, cellsK, closeDD, closeSheet, dropdown, esc, helpBtn, icon, letterDetail, lineHTML, openSettings, openSheet, radios, setSub, setTitle, store, symbolDetail, syncHeadH, view, views } from './core.js';
+import { $, $$, titleCase, DICT, SEC_OF_GROUP, applySettings, bindRadios, cellsHTML, cellsK, closeDD, closeSheet, dropdown, esc, helpBtn, icon, letterDetail, lineHTML, openSettings, openSheet, radios, setOverlayInert, setSub, setTitle, store, symbolDetail, syncHeadH, view, views } from './core.js';
+import { checkMilestones } from './milestones.js';
 import { G2_LESSONS, LANG_NAMES, REF_SECTIONS, charsTable, setPeek, hidePeek } from './learn.js';
 import { MODES } from './practice.js';
 // ---------- games ----------
@@ -28,7 +29,7 @@ views.games = (q, sub) => {
   }
   setTitle(g.name, [sub, g.icon]);
   gameStore.set('last', sub);
-  { const pl = gameStore.get('played', []); if (!pl.includes(sub)) gameStore.set('played', [...pl, sub]); }
+  { const pl = gameStore.get('played', []); if (!pl.includes(sub)) { gameStore.set('played', [...pl, sub]); checkMilestones(); } }
   helpBtn.hidden = false;
   helpBtn.onclick = () => openSheet(`<div class="help">${g.help.map((t) => `<p>${esc(t)}</p>`).join('')}</div>`, { title: g.name });
   let lvl = gameStore.get('lvl.' + sub, g.levels ? g.levels[0][0] : null);
@@ -124,14 +125,14 @@ function remember(raw) {
 export function openSearch() {
   if (!searchOv.hidden) { gq.focus(); return; }
   searchOpener = document.activeElement;
-  searchOv.hidden = false; document.documentElement.classList.add('so-open');
+  searchOv.hidden = false; document.documentElement.classList.add('so-open'); setOverlayInert('search', true);
   $('#searchBtn').setAttribute('aria-expanded', 'true');
   renderSearch(); gq.focus();
 }
 // refocus: put focus back where search was opened from (Escape, Close, tapping the mask). Off when a result navigates away.
 export function closeSearch(refocus = true) {
   if (searchOv.hidden) return;
-  searchOv.hidden = true; document.documentElement.classList.remove('so-open');
+  searchOv.hidden = true; document.documentElement.classList.remove('so-open'); setOverlayInert('search', false);
   $('#searchBtn').setAttribute('aria-expanded', 'false');
   gq.value = ''; searchPanel.innerHTML = '';
   const o = searchOpener; searchOpener = null;
@@ -243,13 +244,13 @@ export function route() {
   }
   routed = true;
 }
-$('#skipLink').onclick = () => { view.focus(); };
+$('#skipLink').onclick = (e) => { e.preventDefault(); view.focus(); };
 window.addEventListener('hashchange', route);
 window.addEventListener('scroll', () => $('.top').classList.toggle('scrolled', scrollY > 4), { passive: true });
 $$('[data-icon]').forEach((el) => { el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)); });
 $('#settingsBtn').onclick = openSettings;
 window.addEventListener('resize', syncHeadH);
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || /^(localhost|127\.0\.0\.1)$/.test(location.hostname))) navigator.serviceWorker.register('sw.js').catch(() => {});
 // "Updated" bar: each deploy stamps version.json; when it changes while the app is open, offer a reload.
 export let loadedVersion = null;
 export async function checkVersion() {

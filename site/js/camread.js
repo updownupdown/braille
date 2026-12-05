@@ -13,54 +13,116 @@ const BLANK = '⠀';
 let FAINT = 0.5;
 export const setFaint = (f) => { FAINT = f; };
 
+// Scratch buffer pool (single-threaded per worker/tab) avoids allocating large typed arrays every frame.
+const POOL = new Map();
+function buf(key, len, Ctor = Float32Array) {
+  let b = POOL.get(key);
+  if (!b || b.length < len) POOL.set(key, b = new Ctor(len));
+  return b.length === len ? b : b.subarray(0, len);
+}
+
 // One pass of a box filter of radius r along every row, edges repeating the last pixel. A running sum, so the
-// cost doesn't depend on r.
+// cost doesn't depend on r. Explicit edge/interior loops avoid per-row closures and clamping in the hot loop.
 function boxRows(src, dst, w, h, r) {
-  const k = 1 / (2 * r + 1);
-  for (let o = 0; o < w * h; o += w) {
-    const at = (i) => src[o + Math.min(w - 1, Math.max(0, i))];
-    let acc = 0;
-    for (let i = -r; i <= r; i++) acc += at(i);
-    let i = 0;
-    if (w > 2 * r + 2) {
-      for (; i <= r; i++) { dst[o + i] = acc * k; acc += src[o + i + r + 1] - src[o]; }
-      for (; i < w - r - 1; i++) { dst[o + i] = acc * k; acc += src[o + i + r + 1] - src[o + i - r]; }
+  const k = 1 / (2 * r + 1), w1 = w - 1;
+  if (w > 2 * r + 2) {
+    const r1 = r + 1, end = w - r - 1;
+    for (let o = 0, lim = w * h; o < lim; o += w) {
+      const s0 = src[o], sLast = src[o + w1];
+      let acc = s0 * (r + 1);
+      for (let i = 1; i <= r; i++) acc += src[o + i];
+      let i = 0;
+      for (; i <= r; i++) { dst[o + i] = acc * k; acc += src[o + i + r1] - s0; }
+      for (; i < end; i++) { dst[o + i] = acc * k; acc += src[o + i + r1] - src[o + i - r]; }
+      for (; i < w; i++) { dst[o + i] = acc * k; acc += sLast - src[o + i - r]; }
     }
-    for (; i < w; i++) { dst[o + i] = acc * k; acc += at(i + r + 1) - at(i - r); }
+  } else {
+    for (let o = 0, lim = w * h; o < lim; o += w) {
+      let acc = 0;
+      for (let i = -r; i <= r; i++) acc += src[o + (i < 0 ? 0 : i > w1 ? w1 : i)];
+      for (let i = 0; i < w; i++) {
+        dst[o + i] = acc * k;
+        const a = i + r + 1, b = i - r;
+        acc += src[o + (a > w1 ? w1 : a)] - src[o + (b < 0 ? 0 : b)];
+      }
+    }
   }
 }
 // The same down the columns, a whole row at a time (memory in order, which is much quicker than column by column).
 function boxCols(src, dst, w, h, r) {
-  const acc = new Float32Array(w), k = 1 / (2 * r + 1), row = (y) => Math.min(h - 1, Math.max(0, y)) * w;
-  for (let i = -r; i <= r; i++) { const o = row(i); for (let x = 0; x < w; x++) acc[x] += src[o + x]; }
-  for (let y = 0; y < h; y++) {
-    const o = y * w, add = row(y + r + 1), sub = row(y - r);
-    for (let x = 0; x < w; x++) { dst[o + x] = acc[x] * k; acc[x] += src[add + x] - src[sub + x]; }
+  const acc = buf('colAcc', w), k = 1 / (2 * r + 1), h1 = h - 1;
+  acc.fill(0);
+  for (let i = -r; i <= r; i++) {
+    const o = (i < 0 ? 0 : i > h1 ? h1 : i) * w;
+    for (let x = 0; x < w; x++) acc[x] += src[o + x];
+  }
+  if (h > 2 * r + 2) {
+    const r1 = r + 1, end = h - r - 1, oLast = h1 * w;
+    let y = 0;
+    for (; y <= r; y++) {
+      const o = y * w, add = (y + r1) * w;
+      for (let x = 0; x < w; x++) { dst[o + x] = acc[x] * k; acc[x] += src[add + x] - src[x]; }
+    }
+    for (; y < end; y++) {
+      const o = y * w, add = (y + r1) * w, sub = (y - r) * w;
+      for (let x = 0; x < w; x++) { dst[o + x] = acc[x] * k; acc[x] += src[add + x] - src[sub + x]; }
+    }
+    for (; y < h; y++) {
+      const o = y * w, sub = (y - r) * w;
+      for (let x = 0; x < w; x++) { dst[o + x] = acc[x] * k; acc[x] += src[oLast + x] - src[sub + x]; }
+    }
+  } else {
+    for (let y = 0; y < h; y++) {
+      const o = y * w, ya = y + r + 1, ys = y - r;
+      const add = (ya > h1 ? h1 : ya) * w, sub = (ys < 0 ? 0 : ys) * w;
+      for (let x = 0; x < w; x++) { dst[o + x] = acc[x] * k; acc[x] += src[add + x] - src[sub + x]; }
+    }
   }
 }
-// Close to a Gaussian blur of sigma s: three box passes each way.
-function blur(src, w, h, s) {
-  const r = Math.max(1, Math.round((Math.sqrt(4 * s * s + 1) - 1) / 2));
-  let a = Float32Array.from(src), b = new Float32Array(w * h);
-  for (let p = 0; p < 3; p++) { boxRows(a, b, w, h, r); boxCols(b, a, w, h, r); }
+// Close to a Gaussian blur of sigma s: box passes each way (pass 0 reads src directly without an extra copy).
+function blur(src, w, h, s, outKey = 'blurA', tmpKey = 'blurB', passes = 2) {
+  const n = w * h, r = Math.max(1, Math.round((Math.sqrt((12 * s * s) / passes + 1) - 1) / 2));
+  const a = buf(outKey, n), b = buf(tmpKey, n);
+  boxRows(src, b, w, h, r);
+  boxCols(b, a, w, h, r);
+  for (let p = 1; p < passes; p++) { boxRows(a, b, w, h, r); boxCols(b, a, w, h, r); }
   return a;
 }
-// The lighting across the picture: a wide blur, worked out on a coarse grid (it changes slowly) and spread back.
-function background(src, w, h, s) {
+// Divide out the slowly changing lighting across the picture: wide blur on a coarse grid, bilinearly spread back
+// and normalized into f = g / (bg + 1) - 1 in a single pass (no full-size intermediate bg buffer).
+function normalizeBg(src, w, h, s, out) {
   const q = Math.max(1, Math.floor(s / 3));
-  if (q === 1) return blur(src, w, h, s);
-  const cw = Math.ceil(w / q), ch = Math.ceil(h / q), c = new Float32Array(cw * ch);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) c[((y / q) | 0) * cw + ((x / q) | 0)] += src[y * w + x];
-  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) c[y * cw + x] /= Math.min(q, h - y * q) * Math.min(q, w - x * q);
-  const cb = blur(c, cw, ch, s / q), out = new Float32Array(w * h);
-  // Spread back with bilinear steps: per column a coarse cell and weight, per row the same.
-  const xi = new Int32Array(w), xf = new Float32Array(w);
-  for (let x = 0; x < w; x++) { const u = Math.min(cw - 1.001, Math.max(0, (x + 0.5) / q - 0.5)); xi[x] = u | 0; xf[x] = u - xi[x]; }
+  if (q === 1) {
+    const bg = blur(src, w, h, s, 'bgOut', 'bgTmp', 2);
+    for (let i = 0; i < out.length; i++) out[i] = src[i] / (bg[i] + 1) - 1;
+    return out;
+  }
+  const cw = Math.ceil(w / q), ch = Math.ceil(h / q), c = buf('bgC', cw * ch);
+  c.fill(0);
   for (let y = 0; y < h; y++) {
-    const v = Math.min(ch - 1.001, Math.max(0, (y + 0.5) / q - 0.5)), y0 = v | 0, fy = v - y0, r0 = y0 * cw, r1 = r0 + cw;
-    for (let x = 0, o = y * w; x < w; x++) {
-      const j = xi[x], fx = xf[x];
-      out[o + x] = (cb[r0 + j] * (1 - fx) + cb[r0 + j + 1] * fx) * (1 - fy) + (cb[r1 + j] * (1 - fx) + cb[r1 + j + 1] * fx) * fy;
+    const cy = ((y / q) | 0) * cw, o = y * w;
+    for (let x = 0; x < w; x++) c[cy + ((x / q) | 0)] += src[o + x];
+  }
+  for (let y = 0; y < ch; y++) {
+    const qy = Math.min(q, h - y * q), cy = y * cw;
+    for (let x = 0; x < cw; x++) c[cy + x] /= qy * Math.min(q, w - x * q);
+  }
+  const cb = blur(c, cw, ch, s / q, 'bgCb', 'bgCbTmp', 2);
+  const xi = buf('bgXi', w, Int32Array), xf = buf('bgXf', w);
+  const invQ = 1 / q, maxU = cw - 1.001, maxV = ch - 1.001;
+  for (let x = 0; x < w; x++) {
+    let u = (x + 0.5) * invQ - 0.5;
+    if (u < 0) u = 0; else if (u > maxU) u = maxU;
+    xi[x] = u | 0; xf[x] = u - xi[x];
+  }
+  for (let y = 0; y < h; y++) {
+    let v = (y + 0.5) * invQ - 0.5;
+    if (v < 0) v = 0; else if (v > maxV) v = maxV;
+    const y0 = v | 0, fy = v - y0, fy1 = 1 - fy, r0 = y0 * cw, r1 = r0 + cw, o = y * w;
+    for (let x = 0; x < w; x++) {
+      const j = xi[x], fx = xf[x], fx1 = 1 - fx;
+      const bg = (cb[r0 + j] * fx1 + cb[r0 + j + 1] * fx) * fy1 + (cb[r1 + j] * fx1 + cb[r1 + j + 1] * fx) * fy;
+      out[o + x] = src[o + x] / (bg + 1) - 1;
     }
   }
   return out;
@@ -71,62 +133,103 @@ function sample(img, w, h, x, y) {
   const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, i = y0 * w + x0;
   return (img[i] * (1 - fx) + img[i + 1] * fx) * (1 - fy) + (img[i + w] * (1 - fx) + img[i + w + 1] * fx) * fy;
 }
-// The light's direction and the match with a dot lit from it. Seen with light falling along a direction u, a
-// raised dot is a bright lobe followed by a dark one, so the slope of the (blurred) picture along u is a matched
-// filter for it, strongest at the dot's middle; a dent gives the opposite sign. The slope along any u is
-// cos·gx + sin·gy, so the picture's slopes are worked out once and every direction costs almost nothing.
-function slopes(B, w, h, r = 1) {
-  // Differences across ±r pixels (r need not be whole: the two nearest offsets are mixed).
-  const gx = new Float32Array(w * h), gy = new Float32Array(w * h), r0 = Math.max(1, Math.floor(r)), r1 = r0 + 1, t = Math.max(0, r - r0), m = Math.ceil(r);
-  for (let y = m; y < h - m; y++) for (let x = m, i = y * w + m; x < w - m; x++, i++) {
-    gx[i] = ((B[i + r0] - B[i - r0]) * (1 - t) + (t ? (B[i + r1] - B[i - r1]) * t : 0)) * 0.5;
-    gy[i] = ((B[i + r0 * w] - B[i - r0 * w]) * (1 - t) + (t ? (B[i + r1 * w] - B[i - r1 * w]) * t : 0)) * 0.5;
+// The direction (mod 180°) along which the slopes of B across ±r are peakiest (4th-power mean: a few strong dots
+// win over gentle shading), computed directly on stride-2 samples of B without allocating full gx/gy arrays.
+// Extreme gradient outliers (specular glare bars or bold printed letters at the edges of a sign) are capped.
+function lightAngle(B, w, h, r, around = null) {
+  const r0 = Math.max(1, Math.floor(r)), r1 = r0 + 1, t = Math.max(0, r - r0), m = Math.max(2, Math.ceil(r));
+  const rw0 = r0 * w, rw1 = r1 * w, k0 = 0.5 * (1 - t), k1 = 0.5 * t, frac = t >= 1e-4;
+  // Robust magnitude cap from a stride-4 scan (98.5th percentile × 2.2) so glare bars don't dominate x^4.
+  const mags = buf('laMag', ((h >> 2) + 2) * ((w >> 2) + 2));
+  let nm = 0, mx = 0;
+  for (let y = m; y < h - m; y += 4) for (let x = m, i = y * w + m; x < w - m; x += 4, i += 4) {
+    const p = frac ? (B[i + r0] - B[i - r0]) * k0 + (B[i + r1] - B[i - r1]) * k1 : (B[i + r0] - B[i - r0]) * 0.5;
+    const q = frac ? (B[i + rw0] - B[i - rw0]) * k0 + (B[i + rw1] - B[i - rw1]) * k1 : (B[i + rw0] - B[i - rw0]) * 0.5;
+    const m2 = Math.sqrt(p * p + q * q);
+    mags[nm++] = m2; if (m2 > mx) mx = m2;
   }
-  return { gx, gy };
-}
-// The direction (mod 180°) along which the slopes are peakiest (4th-power mean: a few strong dots win over
-// a gentle shading), from the five 4th-order moments of the slopes, tried every degree.
-function lightAngle(gx, gy, w, h, around = null) {
+  let cap2 = Infinity;
+  if (nm > 16 && mx > 0) {
+    const cap = quantile(mags.subarray(0, nm), 0.985, 1) * 2.2;
+    if (cap > 0) cap2 = cap * cap;
+  }
   let a = 0, b = 0, c = 0, d = 0, e = 0;
-  for (let y = 2; y < h - 2; y += 2) for (let x = 2, i = y * w + 2; x < w - 2; x += 2, i += 2) {
-    const p = gx[i], q = gy[i], p2 = p * p, q2 = q * q;
-    a += p2 * p2; b += p2 * p * q; c += p2 * q2; d += p * q * q2; e += q2 * q2;
+  const yMid = h * 0.5, invH = 2 / Math.max(1, h);
+  for (let y = m; y < h - m; y += 2) {
+    const dy = (y - yMid) * invH, wy = 1 - 0.45 * dy * dy;
+    for (let x = m, i = y * w + m; x < w - m; x += 2, i += 2) {
+      let p = frac ? (B[i + r0] - B[i - r0]) * k0 + (B[i + r1] - B[i - r1]) * k1 : (B[i + r0] - B[i - r0]) * 0.5;
+      let q = frac ? (B[i + rw0] - B[i - rw0]) * k0 + (B[i + rw1] - B[i - rw1]) * k1 : (B[i + rw0] - B[i - rw0]) * 0.5;
+      const m2 = p * p + q * q;
+      if (m2 > cap2) { const sc = Math.sqrt(cap2 / m2); p *= sc; q *= sc; }
+      const p2 = p * p, q2 = q * q;
+      a += wy * p2 * p2; b += wy * p2 * p * q; c += wy * p2 * q2; d += wy * p * q * q2; e += wy * q2 * q2;
+    }
   }
-  const deg = Math.PI / 180, list = [];
-  if (around == null) for (let t = 0; t < 180; t++) list.push(t * deg);
-  else for (let t = -12; t <= 12; t++) list.push(around + t * deg);
+  const deg = Math.PI / 180;
+  const start = around == null ? 0 : -12, end = around == null ? 179 : 12, base = around == null ? 0 : around;
   let best = -Infinity, th = 0;
-  for (const t of list) {
-    const co = Math.cos(t), si = Math.sin(t);
-    const v = co ** 4 * a + 4 * co ** 3 * si * b + 6 * co * co * si * si * c + 4 * co * si ** 3 * d + si ** 4 * e;
-    if (v > best) { best = v; th = t; }
+  for (let ang = start; ang <= end; ang++) {
+    const rad = base + ang * deg, co = Math.cos(rad), si = Math.sin(rad), c2 = co * co, s2 = si * si;
+    const v = c2 * c2 * a + 4 * c2 * co * si * b + 6 * c2 * s2 * c + 4 * co * s2 * si * d + s2 * s2 * e;
+    if (v > best) { best = v; th = rad; }
   }
   return th;
 }
+// The matched filter along light angle th: positive where the bright lobe is on the side the light comes from,
+// computed directly from B into a single output buffer without intermediate gx/gy arrays.
+function directionalResponse(B, w, h, r, th) {
+  const out = buf('respR', w * h);
+  out.fill(0);
+  const r0 = Math.max(1, Math.floor(r)), r1 = r0 + 1, t = Math.max(0, r - r0), m = Math.ceil(r);
+  const rw0 = r0 * w, rw1 = r1 * w;
+  const cx = -Math.cos(th), sy = -Math.sin(th);
+  if (t < 1e-4) {
+    for (let y = m; y < h - m; y++) for (let x = m, i = y * w + m; x < w - m; x++, i++) {
+      out[i] = cx * (B[i + r0] - B[i - r0]) + sy * (B[i + rw0] - B[i - rw0]);
+    }
+  } else {
+    const cx0 = cx * (1 - t), cx1 = cx * t, sy0 = sy * (1 - t), sy1 = sy * t;
+    for (let y = m; y < h - m; y++) for (let x = m, i = y * w + m; x < w - m; x++, i++) {
+      out[i] = cx0 * (B[i + r0] - B[i - r0]) + cx1 * (B[i + r1] - B[i - r1])
+        + sy0 * (B[i + rw0] - B[i - rw0]) + sy1 * (B[i + rw1] - B[i - rw1]);
+    }
+  }
+  return out;
+}
 // The q-quantile of |arr| (every stride-th value), from a 2048-bin histogram: no sorting.
+const HIST = new Uint32Array(2048);
 function quantile(arr, q, stride = 1) {
   let mx = 0, n = 0;
-  for (let i = 0; i < arr.length; i += stride) { const v = Math.abs(arr[i]); if (v > mx) mx = v; n++; }
+  for (let i = 0; i < arr.length; i += stride) { const v = arr[i] < 0 ? -arr[i] : arr[i]; if (v > mx) mx = v; n++; }
   if (!mx || !n) return 0;
-  const NB = 2048, hist = new Uint32Array(NB), k = (NB - 1) / mx;
-  for (let i = 0; i < arr.length; i += stride) hist[(Math.abs(arr[i]) * k) | 0]++;
+  HIST.fill(0);
+  const k = 2047 / mx;
+  for (let i = 0; i < arr.length; i += stride) { const v = arr[i]; HIST[((v < 0 ? -v : v) * k) | 0]++; }
   const want = Math.min(n - 1, Math.floor(q * n));
-  for (let b = 0, c = 0; b < NB; b++) { c += hist[b]; if (c > want) return (b + 0.5) / k; }
+  for (let b = 0, c = 0; b < 2048; b++) { c += HIST[b]; if (c > want) return (b + 0.5) / k; }
   return mx;
 }
 // Points where |r| is above thr and the largest within `rad` pixels across and down.
 function peaks(r, w, h, thr, rad) {
-  const out = [], R = Math.max(1, Math.round(rad));
-  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-    const i = y * w + x, a = Math.abs(r[i]);
-    if (a < thr) continue;
-    if (a < Math.abs(r[i - 1]) || a < Math.abs(r[i + 1]) || a < Math.abs(r[i - w]) || a < Math.abs(r[i + w])) continue;
-    let top = true;
-    for (let yy = Math.max(0, y - R); yy <= Math.min(h - 1, y + R) && top; yy++) {
-      const row = yy * w;
-      for (let xx = Math.max(0, x - R); xx <= Math.min(w - 1, x + R); xx++) if (Math.abs(r[row + xx]) > a) { top = false; break; }
+  const out = [], R = Math.max(1, Math.round(rad)), nthr = -thr;
+  for (let y = 1; y < h - 1; y++) {
+    const rowOff = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const i = rowOff + x, v = r[i];
+      if (v < thr && v > nthr) continue;
+      const a = v < 0 ? -v : v, na = -a;
+      const l = r[i - 1], ri = r[i + 1], u = r[i - w], dn = r[i + w];
+      if (l > a || l < na || ri > a || ri < na || u > a || u < na || dn > a || dn < na) continue;
+      let top = true;
+      const y0 = y > R ? y - R : 0, y1 = y + R < h ? y + R : h - 1;
+      const x0 = x > R ? x - R : 0, x1 = x + R < w ? x + R : w - 1;
+      for (let yy = y0; yy <= y1 && top; yy++) {
+        const row = yy * w;
+        for (let xx = x0; xx <= x1; xx++) { const val = r[row + xx]; if (val > a || val < na) { top = false; break; } }
+      }
+      if (top) out.push({ x, y, v, a });
     }
-    if (top) out.push({ x, y, v: r[i], a });
   }
   return out;
 }
@@ -135,27 +238,46 @@ function buckets(pts, b) {
   const map = new Map(), key = (i, j) => i * 65536 + j;
   for (const p of pts) { const k = key(Math.floor(p.x / b), Math.floor(p.y / b)); let a = map.get(k); if (!a) map.set(k, a = []); a.push(p); }
   return (x, y, r) => {
-    const out = [];
+    const out = [], r2 = r * r;
     for (let i = Math.floor((x - r) / b); i <= Math.floor((x + r) / b); i++) for (let j = Math.floor((y - r) / b); j <= Math.floor((y + r) / b); j++) {
-      const a = map.get(key(i, j)); if (a) for (const p of a) if ((p.x - x) ** 2 + (p.y - y) ** 2 < r * r) out.push(p);
+      const a = map.get(key(i, j)); if (a) for (const p of a) { const dx = p.x - x, dy = p.y - y; if (dx * dx + dy * dy < r2) out.push(p); }
     }
     return out;
   };
 }
-const rot = (p, a) => { const c = Math.cos(a), s = Math.sin(a); return { x: c * p.x + s * p.y, y: -s * p.x + c * p.y }; };
 const unrot = (x, y, a) => { const c = Math.cos(a), s = Math.sin(a); return { x: c * x - s * y, y: s * x + c * y }; };
 
-// The tilt that lines the dots up into the sharpest rows.
+// The tilt that lines the dots up into the sharpest rows (coarse-to-fine, array histogram, hoisted trig).
 function fitAngle(P, dp, maxDeg = 8) {
-  let best = { s: -1, a: 0 };
-  const bin = dp / 12;
-  for (let d = -maxDeg; d <= maxDeg + 1e-9; d += 0.25) {
-    const a = (d * Math.PI) / 180, h = new Map();
-    for (const p of P) { const k = Math.floor(rot(p, a).y / bin); h.set(k, (h.get(k) || 0) + 1); }
-    let s = 0; for (const v of h.values()) s += v * v;
-    if (s > best.s) best = { s, a };
+  const invBin = 12 / dp, n = P.length;
+  const px = buf('faX', n), py = buf('faY', n);
+  for (let i = 0; i < n; i++) { px[i] = P[i].x; py[i] = P[i].y; }
+  const hist = buf('faH', 4096, Int32Array), touched = buf('faT', n, Int32Array);
+  const scoreDeg = (d) => {
+    const a = (d * Math.PI) / 180, co = Math.cos(a), si = Math.sin(a);
+    let nt = 0;
+    for (let i = 0; i < n; i++) {
+      const k = (Math.floor((-si * px[i] + co * py[i]) * invBin) + 2048) & 4095;
+      if (hist[k] === 0) touched[nt++] = k;
+      hist[k]++;
+    }
+    let s = 0;
+    for (let i = 0; i < nt; i++) { const k = touched[i], v = hist[k]; s += v * v; hist[k] = 0; }
+    return s;
+  };
+  // Coarse sweep at 1°, then refine at 0.25° around the top 2 peaks.
+  const coarse = [];
+  for (let d = -maxDeg; d <= maxDeg + 1e-9; d += 1) coarse.push({ d, s: scoreDeg(d) });
+  coarse.sort((a, b) => b.s - a.s);
+  let best = { s: -1, d: 0 };
+  for (const c of coarse.slice(0, 2)) {
+    const lo = Math.max(-maxDeg, c.d - 1), hi = Math.min(maxDeg, c.d + 1);
+    for (let d = lo; d <= hi + 1e-9; d += 0.25) {
+      const s = scoreDeg(d);
+      if (s > best.s) best = { s, d };
+    }
   }
-  return best.a;
+  return (best.d * Math.PI) / 180;
 }
 // Row positions: peaks of a smoothed histogram of the dots' heights, at least 0.6 dot pitch apart.
 function rowsOf(ys, dp) {
@@ -172,47 +294,96 @@ function rowsOf(ys, dp) {
   // Each row at the mean height of the dots near it.
   return rows.sort((a, b) => a - b).map((r) => { const near = ys.filter((y) => Math.abs(y - lo - r) < dp * 0.35); return near.length ? near.reduce((a, b) => a + b) / near.length : r + lo; });
 }
-// Three evenly spaced rows make a braille line.
-function linesOf(rows, dp) {
+// Three evenly spaced rows make a braille line. On a short isolated sign (<=3 candidate rows) where one row has
+// only a single dot (e.g. "MEN"), recover the missing row if a dot sits right on it.
+function linesOf(rows, dp, ys = null) {
   const out = [];
   for (let i = 0; i + 2 < rows.length; i++) {
     const d1 = rows[i + 1] - rows[i], d2 = rows[i + 2] - rows[i + 1];
     if (Math.abs(d1 - d2) < dp * 0.3 && d1 > 0.7 * dp && d1 < 1.4 * dp) out.push([rows[i], rows[i + 1], rows[i + 2]]);
+  }
+  if (!out.length && ys && rows.length === 2) {
+    const hasDot = (y) => ys.some((v) => Math.abs(v - y) < dp * 0.3);
+    const gap = rows[1] - rows[0];
+    if (gap > 1.6 * dp && gap < 2.6 * dp) {
+      const mid = (rows[0] + rows[1]) * 0.5;
+      if (hasDot(mid)) out.push([rows[0], mid, rows[1]]);
+    } else if (gap > 0.75 * dp && gap < 1.35 * dp) {
+      if (hasDot(rows[1] + gap)) out.push([rows[0], rows[1], rows[1] + gap]);
+      if (hasDot(rows[0] - gap)) out.push([rows[0] - gap, rows[0], rows[1]]);
+    }
   }
   return out;
 }
 // Cell pitch C and the left edge x0 that put the most dots in a cell's left or right column.
 function fitCols(xs, dp, G = {}) {
   // Across the line the dots can be further apart than down it (a phone leaning back squashes the rows),
-  // so the cell pitch is searched over a wide range, with the dot spacing in a cell a fixed share of it.
-  // For each pitch, the dots' positions within a cell go into a ring of small bins; a window sum over the
-  // ring then scores every left edge at once.
-  const lo = G.clo ?? 2.2, hi = G.chi ?? 3.4, q = 2.45, step = dp / 16;
-  let best = { s: -Infinity, C: 2.45 * dp, x0: 0, dx: dp / 1 };
-  for (let C = lo * dp; C < hi * dp; C += dp / 40) {
-    const nb = Math.max(8, Math.round(C / step)), bw = C / nb, ring = new Float32Array(nb);
-    for (const x of xs) ring[Math.floor((((x % C) + C) % C) / bw) % nb]++;
-    const pre = new Float32Array(2 * nb + 1);
+  // or tighter on closely set books, and the ratio C/dx varies from ~2.4 (Marburg) to ~2.85 (US/ADA/slate).
+  // Coarse-to-fine search over C with reused typed-array buffers scores every left edge in O(nb).
+  const lo = G.clo ?? 2.05, hi = G.chi ?? 3.45, step = dp / 16, cpen = G.cpen ?? 0.025;
+  const maxNb = Math.max(16, Math.ceil((hi * dp) / step) + 4);
+  const ring = buf('fcRing', maxNb), pre = buf('fcPre', 2 * maxNb + 2);
+  let best = { s: -Infinity, C: 2.45 * dp, x0: 0, dx: dp };
+  const evalC = (C) => {
+    const nb = Math.max(8, Math.round(C / step)), bw = C / nb, invBw = 1 / bw;
+    ring.fill(0, 0, nb);
+    for (let i = 0; i < xs.length; i++) {
+      let m = xs[i] % C; if (m < 0) m += C;
+      ring[(m * invBw | 0) % nb]++;
+    }
+    pre[0] = 0;
     for (let i = 0; i < 2 * nb; i++) pre[i + 1] = pre[i] + ring[i % nb];
-    const tol = Math.max(dp * 0.22, C * 0.09), tw = Math.max(0, Math.round(tol / bw - 0.5)), dx = C / q, db = Math.round(dx / bw);
-    const win = (c) => { const a = ((c - tw) % nb + nb) % nb; return pre[a + 2 * tw + 1] - pre[a]; };
-    const pen = (G.cpen ?? 0.02) * Math.abs(C - 2.45 * dp) / (dp / 40);
+    const tol = Math.max(dp * 0.22, C * 0.09), tw = Math.max(0, Math.round(tol * invBw - 0.5)), spanW = 2 * tw + 1;
+    // Narrower-than-normal cells (C < 2.3·dp) are rare and risk splitting cells; wider cells (leaning phone,
+    // ADA signs, slates) are common, so penalise below 2.45·dp more strongly than above it.
+    const cpenLo = G.cpen ?? 0.025, cpenHi = G.cpen ?? 0.012;
+    const pen = (C < 2.45 * dp ? cpenLo : cpenHi) * Math.abs(C - 2.45 * dp) / (dp / 40);
+    // Try standard Marburg/UEB ratio (2.45) and wider ADA/NLS/slate ratio (2.85, slight tie-break preference for 2.45).
+    const dx1 = C / 2.45, db1 = Math.round(dx1 * invBw);
+    const dx2 = C / 2.85, db2 = Math.round(dx2 * invBw);
+    const try2 = db2 !== db1;
+    let bestC = { s: -Infinity, C, x0: 0, dx: dx1 };
     for (let b = 0; b < nb; b++) {
-      const s = win(b) + win(b + db) - pen;
-      if (s > best.s) best = { s, C, x0: (b + 0.5) * bw, dx };
+      let a0 = b - tw; if (a0 < 0) a0 += nb;
+      const w0 = pre[a0 + spanW] - pre[a0];
+      let a1 = b + db1 - tw; if (a1 < 0) a1 += nb; else if (a1 >= nb) a1 -= nb;
+      const s1 = w0 + (pre[a1 + spanW] - pre[a1]) - pen;
+      if (s1 > bestC.s) bestC = { s: s1, C, x0: (b + 0.5) * bw, dx: dx1 };
+      if (try2) {
+        let a2 = b + db2 - tw; if (a2 < 0) a2 += nb; else if (a2 >= nb) a2 -= nb;
+        const s2 = w0 + (pre[a2 + spanW] - pre[a2]) - pen - 0.15;
+        if (s2 > bestC.s) bestC = { s: s2, C, x0: (b + 0.5) * bw, dx: dx2 };
+      }
+    }
+    return bestC;
+  };
+  // Coarse sweep at dp/16, then fine sweep at dp/40 around the top 2 pitches.
+  const coarse = [];
+  for (let C = lo * dp; C < hi * dp; C += dp / 16) coarse.push(evalC(C));
+  coarse.sort((a, b) => b.s - a.s);
+  for (const cand of coarse.slice(0, 2)) {
+    const cLo = Math.max(lo * dp, cand.C - dp / 12), cHi = Math.min(hi * dp, cand.C + dp / 12);
+    for (let C = cLo; C <= cHi; C += dp / 40) {
+      const r = evalC(C);
+      if (r.s > best.s) best = r;
     }
   }
   return best;
 }
 // The cells of one line of dots (rotated coordinates), from the first dot's cell to the last.
-function readCells(Q, rows, dp, C, x0, dx = dp) {
+function readCells(Q, rows, dp, C, x0, dx = dp, bend = null) {
   const bits = new Map(), used = [];
   for (const p of Q) {
-    let ri = 0; for (let i = 1; i < 3; i++) if (Math.abs(p.y - rows[i]) < Math.abs(p.y - rows[ri])) ri = i;
-    if (Math.abs(p.y - rows[ri]) > dp * 0.35) continue;
-    const k = Math.floor((p.x - x0 + dp * 0.3) / C), off = p.x - x0 - k * C;
+    const px = bend ? p.x - bend.x(p.x) : p.x;
+    let ri = 0, bestDy = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const dy = Math.abs(p.y - (rows[i] + (bend ? bend.y(px, i) : 0)));
+      if (dy < bestDy) { bestDy = dy; ri = i; }
+    }
+    if (bestDy > dp * 0.35) continue;
+    const k = Math.floor((px - x0 + dp * 0.3) / C), off = px - x0 - k * C;
     let ci;
-    if (Math.abs(off) < dx * 0.35) ci = 0; else if (Math.abs(off - dx) < dx * 0.4) ci = 1; else continue;
+    if (Math.abs(off) < dx * 0.38) ci = 0; else if (Math.abs(off - dx) < dx * 0.42) ci = 1; else continue;
     bits.set(k, (bits.get(k) || 0) | (1 << (ri + 3 * ci)));
     used.push({ ...p, k, ri, ci });
   }
@@ -226,10 +397,12 @@ const uni = (cells) => cells.map((c) => String.fromCharCode(0x2800 + c.bits)).jo
 // One side's dots → the braille line nearest the band's middle.
 function lineOf(P, dp, yMid, W = Infinity, at = null, G = {}, all = false) {
   if (P.length < 4) return null;
-  const a = fitAngle(P, dp), Q = P.map((p) => ({ ...rot(p, a), src: p }));
-  const rows = rowsOf(Q.map((q) => q.y), dp);
-  const mid = rot({ x: 0, y: yMid }, a).y; // close enough for small tilts
-  let lines = linesOf(rows, dp);
+  const a = fitAngle(P, dp), ca = Math.cos(a), sa = Math.sin(a);
+  const Q = P.map((p) => ({ x: ca * p.x + sa * p.y, y: -sa * p.x + ca * p.y, a: p.a, v: p.v, src: p }));
+  const ys = Q.map((q) => q.y);
+  const rows = rowsOf(ys, dp);
+  const mid = ca * yMid; // close enough for small tilts
+  let lines = linesOf(rows, dp, ys);
   if (!lines.length) return null;
   const count = (l) => Q.filter((q) => l.some((y) => Math.abs(q.y - y) < dp * 0.35)).length;
   if (all) {
@@ -262,23 +435,23 @@ function lsq(pts, fs) {
 }
 // A bent page or a phone held at a slant moves the dots gradually off the straight grid along the line: how
 // far (across and down, as smooth curves along the line) from the dots the grid did catch.
-function bendOf(used, x0, C, dx, L, m, span, dp) {
+function bendOf(used, x0, C, dx, L, m, span, dp, maxShift = 0.5) {
   const none = { x: () => 0, y: () => 0 };
   if (used.length < 10) return none;
   const t = (x) => (x - m) / span;
-  let px = used.map((u) => ({ t: t(u.x), ri: u.ri, r: u.x - (x0 + u.k * C + u.ci * dx) }));
-  let py = used.map((u) => ({ t: t(u.x), ri: u.ri, r: u.y - L[u.ri] }));
+  const px = used.map((u) => ({ t: t(u.x), ri: u.ri, r: u.x - (x0 + u.k * C + u.ci * dx) }));
+  const py = used.map((u) => ({ t: t(u.x), ri: u.ri, r: u.y - L[u.ri] }));
   const fx = [() => 1, (p) => p.t, (p) => p.t * p.t], fy = [() => 1, (p) => p.t, (p) => p.t * p.t, (p) => (p.ri - 1) * p.t];
   let cx = [0, 0, 0], cy = [0, 0, 0, 0];
   for (let round = 0; round < 2; round++) {
     const ex = (p) => p.r - fx.reduce((a, f, i) => a + cx[i] * f(p), 0), ey = (p) => p.r - fy.reduce((a, f, i) => a + cy[i] * f(p), 0);
-    const lim = dp * (round ? 0.2 : 0.4);
+    const lim = dp * (round ? 0.22 : 0.45);
     const ux = px.filter((p) => Math.abs(ex(p)) < lim), uy = py.filter((p) => Math.abs(ey(p)) < lim);
     if (ux.length < 8 || uy.length < 8) break;
     cx = lsq(ux, fx); cy = lsq(uy, fy);
   }
-  // Never more than half a dot spacing anywhere along the line (a wild fit would do more harm than good).
-  const clamp = (v) => Math.max(-0.5 * dp, Math.min(0.5 * dp, v));
+  const lim = maxShift * dp;
+  const clamp = (v) => (v < -lim ? -lim : v > lim ? lim : v);
   return {
     x: (x) => { const q = t(x); return clamp(cx[0] + cx[1] * q + cx[2] * q * q); },
     y: (x, ri) => { const q = t(x); return clamp(cy[0] + cy[1] * q + cy[2] * q * q + cy[3] * (ri - 1) * q); },
@@ -290,33 +463,82 @@ function readLineAt(Q, L, a, dp, W, at, G) {
   if (sel.length < 3) return null;
   // Seen at a slant the cells get gradually wider or narrower along the line: allow for that with a gentle
   // stretch u = x + b(x - m)² of the line's x, and keep the stretch that fits the cells best.
-  const xs0 = sel.map((q) => q.x), m = (Math.min(...xs0) + Math.max(...xs0)) / 2, span = Math.max(1, Math.max(...xs0) - Math.min(...xs0));
+  const xs0 = sel.map((q) => q.x), xMin = Math.min(...xs0), xMax = Math.max(...xs0), m = (xMin + xMax) / 2, span = Math.max(1, xMax - xMin);
   let fit = null;
   for (const t of G.warps ?? [0, -0.06, 0.06, -0.12, 0.12]) {
-    const b = t / span, f = fitCols(xs0.map((x) => x + b * (x - m) ** 2), dpl, G);
+    const b = t / span, f = fitCols(b ? xs0.map((x) => x + b * (x - m) ** 2) : xs0, dpl, G);
     if (!fit || f.s > fit.s + 0.5) fit = { ...f, b };
   }
-  const { C, x0, dx, b } = fit;
-  const warp = (x) => x + b * (x - m) ** 2, unwarp = (u) => (b ? m + (-1 + Math.sqrt(Math.max(0, 1 - 4 * b * (m - u)))) / (2 * b) : u);
-  const selW = sel.map((q) => ({ ...q, x: warp(q.x) }));
+  let { C, x0, dx, b } = fit;
+  const warp = (x) => (b ? x + b * (x - m) ** 2 : x);
+  const unwarp = (u) => (b ? m + (-1 + Math.sqrt(Math.max(0, 1 - 4 * b * (m - u)))) / (2 * b) : u);
+  const selW = b ? sel.map((q) => ({ ...q, x: warp(q.x) })) : sel;
   let { cells, used } = readCells(selW, L, dpl, C, x0, dx);
+  // Refine intra-cell column spacing dx directly from matched dots (handles Marburg, NLS, ADA signs, and slates).
+  if (used.length >= 6) {
+    const r0 = [], r1 = [];
+    for (const u of used) {
+      const off = u.x - (x0 + u.k * C);
+      if (u.ci === 0) r0.push(off); else r1.push(off);
+    }
+    if (r0.length >= 3 && r1.length >= 3) {
+      r0.sort((p, q) => p - q); r1.sort((p, q) => p - q);
+      const med0 = r0[r0.length >> 1], med1 = r1[r1.length >> 1];
+      const dxNew = med1 - med0;
+      if (dxNew >= C * 0.28 && dxNew <= C * 0.48) {
+        x0 += med0; dx = dxNew;
+        ({ cells, used } = readCells(selW, L, dpl, C, x0, dx));
+      }
+    }
+  }
   let bend = { x: () => 0, y: () => 0 };
   if (at && G.grid !== 0 && used.length) {
+    if (G.bend !== 0) {
+      bend = bendOf(used, x0, C, dx, L, m, span, dpl, 0.55);
+      // On longer curved/slanted lines, re-associate dots with the bent grid once so end-of-line dots are captured.
+      if (selW.length >= 16) {
+        const pass2 = readCells(selW, L, dpl, C, x0, dx, bend);
+        if (pass2.used.length >= used.length) {
+          cells = pass2.cells; used = pass2.used;
+          bend = bendOf(used, x0, C, dx, L, m, span, dpl, 0.8);
+        }
+      }
+    }
     // Read every dot position of the fitted grid from the match itself (dots the peak search missed or misplaced).
-    const vs = used.map((u) => Math.abs(u.src.v)).sort((a, b) => a - b), ref = vs[vs.length >> 1];
-    const T = ref * (G.gt ?? 0.6), j = dpl * (G.jit ?? 0.1);
+    // Smoothly adapt the dot threshold along the line when lighting varies across a curved page or glossy sign.
+    const vs = used.map((u) => Math.abs(u.src.v)).sort((p, q) => p - q), ref = vs[vs.length >> 1];
+    const gt = G.gt ?? 0.62, j = dpl * (G.jit ?? 0.1);
     const ks = cells.map((c) => c.k);
     const k0 = Math.min(...ks), k1 = Math.max(...ks);
-    if (G.bend !== 0) {
-      bend = bendOf(used, x0, C, dx, L, m, span, dpl);
-    }
+    const inv2Sig2 = 1 / (2 * (3 * C) * (3 * C));
+    const localRef = (xw) => {
+      if (used.length < 8) return ref;
+      let num = ref * 1.5, den = 1.5;
+      for (let i = 0; i < used.length; i++) {
+        const u = used[i], dxu = u.x - xw;
+        if (dxu > 7 * C || dxu < -7 * C) continue;
+        const w = Math.exp(-dxu * dxu * inv2Sig2);
+        num += w * Math.abs(u.src.v); den += w;
+      }
+      const r = num / den;
+      return r < ref * 0.5 ? ref * 0.5 : r > ref * 1.45 ? ref * 1.45 : r;
+    };
+    const ca = Math.cos(a), sa = Math.sin(a);
     cells = [];
     for (let k = k0; k <= k1; k++) {
+      const T = localRef(x0 + k * C) * gt;
       let bits = 0, faint = 0; const vals = G.vals ? [] : null;
       for (let ci = 0; ci < 2; ci++) for (let ri = 0; ri < 3; ri++) {
         const xw = x0 + k * C + ci * dx, x = unwarp(xw + bend.x(xw)), y = L[ri] + bend.y(xw, ri);
         let v = -Infinity;
-        for (const dx of [-j, 0, j]) for (const dy of [-j, 0, j]) { const p = unrot(x + dx, y + dy, a); v = Math.max(v, at(p.x, p.y)); }
+        for (let ox = -1; ox <= 1; ox++) {
+          const sx = x + ox * j;
+          for (let oy = -1; oy <= 1; oy++) {
+            const sy = y + oy * j;
+            const val = at(ca * sx - sa * sy, sa * sx + ca * sy);
+            if (val > v) v = val;
+          }
+        }
         if (vals) vals[ri + 3 * ci] = v / ref;
         if (v > T) bits |= 1 << (ri + 3 * ci);
         else if (v > T * FAINT) faint |= 1 << (ri + 3 * ci); // some sign of a dot, too weak to count
@@ -360,54 +582,62 @@ function bestReading(str) {
  * that counts as a reading).
  */
 export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 0.1, nf = 0.35, tf = 0.35, work = 22, side = 0, ...G } = {}) {
-  const src = img instanceof Float32Array ? img : Float32Array.from(img);
-  // Work at about 16 px between dots: big enough to see, small enough to be quick.
+  // Work at about 16–22 px between dots: big enough to see, small enough to be quick.
   const scale = Math.min(1, work / dp);
-  let W = w, H = h, g = src;
-  if (scale < 0.95) { ({ g, W, H } = shrink(src, w, h, scale)); }
-  const d = dp * scale;
-  const bg = background(g, W, H, d * (G.bgs ?? 1.2));
-  const f = new Float32Array(W * H);
-  for (let i = 0; i < f.length; i++) f[i] = g[i] / (bg[i] + 1) - 1;
-  const B = blur(f, W, H, Math.max(0.8, d * (G.sg ?? sf)));
-  const { gx, gy } = slopes(B, W, H, Math.max(1, d * (G.rs ?? rf)));
-  // Light direction: the angle (mod 180°) whose slopes are peakiest; near the known light when there is one.
-  const th = lightAngle(gx, gy, W, H, light == null ? null : light % Math.PI);
-  // The match: positive where the bright lobe is on the side the light comes from (the slopes are half the
-  // difference across ±rf·d, so ×2 gives that difference).
-  const R = { r: new Float32Array(W * H), w: W, h: H }, cth = -2 * Math.cos(th), sth = -2 * Math.sin(th);
-  for (let i = 0; i < R.r.length; i++) R.r[i] = cth * gx[i] + sth * gy[i];
-  const best = quantile(R.r, 0.995, 3);
+  let W = w, H = h, g;
+  if (scale < 0.95) { ({ g, W, H } = shrink(img, w, h, scale)); }
+  else { g = img instanceof Float32Array ? img : Float32Array.from(img); }
+  let d = dp * scale;
+  const f = buf('normF', W * H);
+  normalizeBg(g, W, H, d * (G.bgs ?? 1.2), f);
   const noise = quantile(f, 0.5, 7) + 1e-4;
-  const contrast = best / noise;
-  let found = peaks(R.r, W, H, best * tf, d * nf);
-  // A false dot appears between two dots of the other side that sit one above the other along the light:
-  // the lit edge of one and the shaded edge of the next look like a dot of the opposite kind. Drop a dot
-  // flanked like that along the light by two stronger dots of the other kind.
-  // Dots near a point, by buckets one dot spacing wide (instead of comparing every pair).
-  const near = buckets(found, d);
-  if (G.ghost !== 0) {
-    const ux = Math.cos(th), uy = Math.sin(th), tol = d * 0.3, ga = G.ghostA ?? 1.2;
-    const other = (p, s) => near(p.x + s * ux, p.y + s * uy, tol).some((q) => q.v * p.v < 0 && q.a > p.a * ga);
-    found = found.filter((p) => { for (const f of [0.5, 0.75, 1]) { const s = f * d; if (other(p, s) && other(p, -s)) return false; } return true; });
-  }
-  // The dots' own spacing: the commonest distance to the nearest dot of the same kind. When the guess was
-  // off by much, read again at the measured size.
-  if (!G.again && found.length >= 12) {
+  let th, rArr, best, contrast, found, near;
+  // Detect dots at dot spacing d (can re-run cheaply on the already-normalized f when d is moderately off).
+  const detect = (dd) => {
+    const B = blur(f, W, H, Math.max(0.8, dd * (G.sg ?? sf)), 'blurA', 'blurB', 2);
+    const rr = Math.max(1, dd * (G.rs ?? rf));
+    th = lightAngle(B, W, H, rr, light == null ? null : light % Math.PI);
+    rArr = directionalResponse(B, W, H, rr, th);
+    best = quantile(rArr, 0.995, 3);
+    contrast = best / noise;
+    found = peaks(rArr, W, H, best * tf, dd * nf);
+    near = buckets(found, dd);
+    if (G.ghost !== 0) {
+      const ux = Math.cos(th), uy = Math.sin(th), tol = dd * 0.3, ga = G.ghostA ?? 1.2;
+      const other = (p, s) => near(p.x + s * ux, p.y + s * uy, tol).some((q) => q.v * p.v < 0 && q.a > p.a * ga);
+      found = found.filter((p) => { for (const k of [0.5, 0.75, 1]) { const s = k * dd; if (other(p, s) && other(p, -s)) return false; } return true; });
+    }
+  };
+  detect(d);
+  // The dots' own spacing: use the 35th percentile of nearest-neighbour distances (the median is pulled up
+  // toward √2·dp on sparse lines with many diagonal pairs). When the guess was off by much, re-detect at est.
+  if (!G.again && found.length >= 8) {
     const nn = [];
-    for (const p of found) { let m = Infinity; for (const q of near(p.x, p.y, 1.7 * d)) if (q !== p && q.v * p.v > 0) { const e = Math.hypot(p.x - q.x, p.y - q.y); if (e < m) m = e; } if (m > 0.55 * d && m < 1.7 * d) nn.push(m); }
-    if (nn.length >= 8) { nn.sort((a, b) => a - b); const est = nn[nn.length >> 1]; if (Math.abs(est / d - 1) > 0.12) return readLine(img, w, h, { dp: est / scale, light, rf, sf, nf, tf, work, side, ...G, again: 1 }); }
+    for (const p of found) { let m = Infinity; for (const q of near(p.x, p.y, 1.7 * d)) if (q !== p && q.v * p.v > 0) { const e = Math.hypot(p.x - q.x, p.y - q.y); if (e < m) m = e; } if (m > 0.5 * d && m < 1.7 * d) nn.push(m); }
+    if (nn.length >= 6) {
+      nn.sort((a, b) => a - b);
+      const est = nn[Math.floor(nn.length * 0.35)];
+      if (Math.abs(est / d - 1) > 0.12) {
+        if (est >= 11 && est <= 28 && est / d >= 0.65 && est / d <= 1.55) { d = est; detect(d); }
+        else {
+          const savedR = rArr.slice();
+          const o = readLine(img, w, h, { dp: est / scale, light, rf, sf, nf, tf, work, side, ...G, again: 1 });
+          if (o.ok || o.geometry) return o;
+          rArr = savedR;
+        }
+      }
+    }
   }
   const back = (p) => ({ x: p.x / scale, y: p.y / scale });
   const sides = [1, -1].map((sign) => {
     const P = found.filter((p) => p.v * sign > 0).map((p) => ({ x: p.x, y: p.y, a: p.a, v: p.v }));
-    const line = lineOf(P, d, H / 2, W, (x, y) => sign * sample(R.r, W, H, x, y), G);
+    const line = lineOf(P, d, H / 2, W, (x, y) => sign * sample(rArr, W, H, x, y), G);
     const reading = line ? bestReading(uni(line.cells)) : null;
     // How much of every line in view reads as words (cells weighted), unless G.ctx is false.
     let ctx = null;
     if (G.ctx) {
       let num = 0, den = 0;
-      for (const l of lineOf(P, d, H / 2, W, (x, y) => sign * sample(R.r, W, H, x, y), { ...G, warps: [0] }, true) || []) {
+      for (const l of lineOf(P, d, H / 2, W, (x, y) => sign * sample(rArr, W, H, x, y), { ...G, warps: [0] }, true) || []) {
         const rd = bestReading(uni(l.cells)); if (!rd) continue; const n = l.cells.length; num += rd.eng * n; den += n;
       }
       ctx = den ? num / den : -1;
@@ -425,24 +655,33 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   const lightOut = front.sign > 0 ? th : th + Math.PI;
   // Nothing read at the guessed dot size: try a size smaller and a size larger before giving up.
   if (!front.line && !G.again && G.retry !== 0) {
-    for (const f of [0.75, 1.33]) { const o = readLine(img, w, h, { dp: dp * f, light, rf, sf, nf, tf, work, side, ...G, again: 1 }); if (o.ok) return o; }
+    for (const k of [0.75, 1.33]) { const o = readLine(img, w, h, { dp: dp * k, light, rf, sf, nf, tf, work, side, ...G, again: 1 }); if (o.ok) return o; }
   }
   const dots = found.map((p) => ({ ...back(p), front: p.v * front.sign > 0 }));
+  const minC = G.minC ?? 5.0;
   let hint = null;
-  if (!found.length || contrast < (G.minC ?? 5.5)) hint = found.length > 20 && contrast >= 3 ? 'light' : 'look';
+  if (!found.length || contrast < minC) hint = found.length > 20 && contrast >= 3 ? 'light' : 'look';
   else if (!front.line) hint = front.P.length < 6 ? 'light' : 'line';
   else if (front.line.dp / scale < 9) hint = 'closer';
   else if (front.line.dp * 2.6 > H * 0.95) hint = 'farther';
   else if (Math.abs(front.line.angle) > (6 * Math.PI) / 180) hint = 'level';
   const fl = front.line;
-  const q = fl ? { fit: fl.fitS / fl.n, used: fl.nUsed / fl.n, n: fl.n, density: found.length * d * d / (W * H), cells: fl.cells.filter((c) => c.bits).length, eng: front.reading?.eng ?? -1, contrast, ndots: found.length } : null;
-  // How much this looks like braille rather than a desk, print or a blurred page: a weighed sum of the contrast,
-  // the share of the dots near the line that sit on its grid, how well they fit it, and how many dot-like spots
-  // there are for the dot size (weights fitted on photos of braille pages and of other things; above 0 counts
-  // as braille). Whether it reads as English is left out, so letter drills and other languages still count.
-  if (q) q.like = 2.71 * Math.log(contrast) + 14.59 * q.used + 8.34 * q.fit + 3.66 * Math.log(q.density + 1e-3) - 23.07;
+  let q = null;
+  if (fl) {
+    const lineSpan = Math.max(4 * fl.C, fl.cells.length * fl.C);
+    const lineDensity = (fl.nUsed * fl.dp * fl.dp) / (lineSpan * 3.5 * fl.dp);
+    const density = found.length * d * d / (W * H);
+    // Single-side line density is ~half of two-sided interpoint page density; scale to match so single-line
+    // signs with empty margins aren't rejected while sparse noise stays below threshold.
+    const effDensity = Math.max(density, Math.min(0.5, lineDensity * 1.8));
+    q = { fit: fl.fitS / fl.n, used: fl.nUsed / fl.n, n: fl.n, density, lineDensity, cells: fl.cells.filter((c) => c.bits).length, eng: front.reading?.eng ?? -1, contrast, ndots: found.length };
+    // How much this looks like braille rather than a desk, print or a blurred page: a weighed sum of the contrast,
+    // the share of the dots near the line that sit on its grid, how well they fit it, and how many dot-like spots
+    // there are for the dot size. Whether it reads as English is left out, so letter drills and other languages still count.
+    q.like = 2.71 * Math.log(contrast) + 14.59 * q.used + 8.34 * q.fit + 3.66 * Math.log(effDensity + 1e-3) - 23.07;
+  }
   if (q && q.like <= (G.minLike ?? 0) && !hint) hint = 'look';
-  const out = { q, margin: Math.abs(sc(sides[0]) - sc(sides[1])), sides: sides.map((x) => ({ sign: x.sign, cells: x.line ? uni(x.line.cells) : '', reading: x.reading })), front: front.sign, ok: !!(front.line && front.reading) && !!q && q.like > (G.minLike ?? 0) && front.line.n >= 8, hint, contrast, light: lightOut, dots, dp: front.line ? front.line.dp / scale : dp };
+  const out = { q, margin: Math.abs(sc(sides[0]) - sc(sides[1])), sides: sides.map((x) => ({ sign: x.sign, cells: x.line ? uni(x.line.cells) : '', reading: x.reading })), front: front.sign, ok: !!(front.line && front.reading) && contrast >= minC && !!q && q.like > (G.minLike ?? 0) && front.line.n >= 8, hint, contrast, light: lightOut, dots, dp: front.line ? front.line.dp / scale : dp };
   if (front.line) {
     const L = front.line, s = 1 / scale;
     // Where each cell sits, for drawing: its top-left dot and the line's tilt.
@@ -457,13 +696,24 @@ export function readLine(img, w, h, { dp = h / 4, light = null, rf = 0.17, sf = 
   return out;
 }
 function shrink(src, w, h, s) {
-  const W = Math.max(8, Math.round(w * s)), H = Math.max(8, Math.round(h * s)), g = new Float32Array(W * H);
+  const W = Math.max(8, Math.round(w * s)), H = Math.max(8, Math.round(h * s)), g = buf('shrinkG', W * H);
   const fx = w / W, fy = h / H;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    let v = 0, n = 0;
-    const xa = Math.floor(x * fx), xb = Math.max(xa + 1, Math.floor((x + 1) * fx)), ya = Math.floor(y * fy), yb = Math.max(ya + 1, Math.floor((y + 1) * fy));
-    for (let yy = ya; yy < yb && yy < h; yy++) for (let xx = xa; xx < xb && xx < w; xx++) { v += src[yy * w + xx]; n++; }
-    g[y * W + x] = n ? v / n : 0;
+  const xa = buf('shXa', W, Int32Array), xb = buf('shXb', W, Int32Array);
+  for (let x = 0; x < W; x++) {
+    const a = (x * fx) | 0, b = Math.min(w, Math.max(a + 1, ((x + 1) * fx) | 0));
+    xa[x] = a; xb[x] = b;
+  }
+  for (let y = 0; y < H; y++) {
+    const ya = (y * fy) | 0, yb = Math.min(h, Math.max(ya + 1, ((y + 1) * fy) | 0)), dy = yb - ya, outRow = y * W;
+    for (let x = 0; x < W; x++) {
+      const a = xa[x], b = xb[x];
+      let v = 0;
+      for (let yy = ya; yy < yb; yy++) {
+        const row = yy * w;
+        for (let xx = a; xx < b; xx++) v += src[row + xx];
+      }
+      g[outRow + x] = v / (dy * (b - a));
+    }
   }
   return { g, W, H };
 }

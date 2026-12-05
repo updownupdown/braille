@@ -5,7 +5,10 @@
 const CACHE = 'learn-braille';
 const NET_WAIT = 3000; // ms to wait for the network before falling back to the cache
 let slowUntil = 0; // after a slow fetch, serve cached files at once until this time
-const SHELL = ['./', './index.html', './css/style.css', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './fonts/outfit-latin.woff2', './fonts/outfit-latin-ext.woff2',
+const SHELL = ['./', './index.html', './css/style.css', './manifest.webmanifest',
+  './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
+  './icons/shortcut-auto.png', './icons/shortcut-braidle.png', './icons/shortcut-translate.png',
+  './fonts/outfit-latin.woff2', './fonts/outfit-latin-ext.woff2',
   './js/app.js', './js/core.js', './js/home.js', './js/practice.js', './js/learn.js', './js/translate.js', './js/braille.js', './js/data.js', './js/games.js', './js/gamedata.js', './js/wordlist.js', './js/phrases.js',
   './js/snowman.js', './js/agentcases.js', './js/g2examples.js', './js/trivia2.js', './js/langcontractions.js', './js/sixkey.js', './js/storage.js', './js/passages.js', './js/a11y.js', './js/rules.js', './js/compose.js', './js/placement.js', './js/milestones.js', './js/clock.js', './js/preueb.js', './js/readbraille.js', './js/ebaewords.js', './js/camread.js', './js/camera.js', './js/camworker.js'];
 
@@ -31,7 +34,11 @@ self.addEventListener('fetch', (e) => {
     const cached = () => c.match(e.request, { ignoreSearch: true }).then((hit) => hit || (e.request.mode === 'navigate' ? c.match('./index.html') : undefined));
     // no-cache: revalidate with the server (cheap 304 when nothing changed) instead of trusting the HTTP cache.
     // (A navigation request can't be re-fetched with options, so fetch by URL.)
-    const net = fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }).then((r) => { if (r.ok) c.put(e.request, r.clone()); return r; });
+    const net = fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }).then((r) => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      c.put(e.request, r.clone());
+      return r;
+    });
     e.waitUntil(net.catch(() => {}));
     // On a weak signal, don't wait for the network forever: after NET_WAIT use the cached copy (the fetch still
     // finishes in the background and refreshes the cache for next time).

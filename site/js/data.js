@@ -168,7 +168,7 @@ export const SIGN_REGIONS = {
     facts: [
       ['Code', 'French braille — the same code used in France (Code braille français uniformisé). Accented letters have their own cells: é is a full cell ⠿, à is ⠷, è is ⠮.'],
       ['Where', 'Quebec, francophone communities across Canada, and the French half of bilingual federal signs.'],
-      ['Numbers', 'French braille marks numbers with a single dot ⠠ followed by “Antoine” digits — a–j with the lower-right dot added, so 1 is ⠡ and 2 is ⠣. Some signs may use the English ⠼ style instead, so be ready for both.'],
+      ['Numbers', 'French braille marks numbers with a single dot ⠠ followed by “Antoine” digits — a–i with dot 6 added (and 0 as ⠼), so 1 is ⠡ and 2 is ⠣. Some signs may use the English ⠼ style instead, so be ready for both.'],
       ['Capitals', '⠨ marks a capital letter.'],
       ['Rules', 'The same national standard (CSA B651) and provincial building codes as in English Canada decide where tactile signs go.'],
     ],
@@ -187,7 +187,8 @@ export const SIGN_REGIONS = {
       ['Elevators', 'Braille left of each button. ADA-style labels use contractions: “open” is ⠕⠏⠢ (o-p-en), “alarm” is ⠁⠇⠜⠍ (a-l-ar-m), “phone” is ⠏⠓⠐⠕ (p-h-one).'],
     ],
     signs: ['Restroom', 'Exit', 'Stairs', 'Elevator', 'Room 214', 'Open', 'Close', 'Alarm', 'Phone'],
-    room: 'Room 214', elevator: true,
+    room: 'Room 214', elevator: true, adaLower: true,
+    note: 'Shown in UEB Grade 2 with lowercase generic labels per ADA §703.3.1.',
   },
   uk: {
     name: 'United Kingdom',

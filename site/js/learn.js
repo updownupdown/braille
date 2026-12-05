@@ -5,10 +5,11 @@ import { SCIENCE, SCIENCE_SYMBOLS, NEMETH, LANG_INFO, JAPANESE, SYSTEMS, HISTORY
 import { LANG_CONTRACTIONS } from './langcontractions.js';
 import { G2_EXAMPLES } from './g2examples.js';
 import { DROPPED, PUNCT, EX, ebaeParts } from './preueb.js';
-import { feedback, haptic, cellsLabel, say, refocus } from './a11y.js';
+import { feedback, haptic, cellsLabel, say, refocus, nativeKey } from './a11y.js';
 import { MISTAKES, mistake } from './rules.js';
+import { checkMilestones } from './milestones.js';
 
-import { $, $$, titleCase, DICT, P, announce, bindRadios, cellHTML, cellsHTML, crowHTML, dropdown, esc, exBlock, groupBlock, groupsHTML, icon, letterDetail, lineHTML, markMulti, openSheet, pick, practiseLink, radios, setSub, setTitle, shuffle, store, view, views } from './core.js';
+import { $, $$, titleCase, DICT, P, announce, bindRadios, cellHTML, cellsHTML, crowHTML, dropdown, esc, exBlock, groupBlock, groupsHTML, icon, letterDetail, lineHTML, markMulti, openSheet, overlayOpen, pick, practiseLink, radios, setSub, setTitle, shuffle, store, symbolDetail, view, views } from './core.js';
 import { SEC_DESC, secIcon } from './home.js';
 import { C, CATS } from './practice.js';
 // ---------- signs ----------
@@ -34,12 +35,13 @@ export function signIcon(w) {
   if (/room|office|platform|salle|entr/.test(w)) return SIGN_ICONS.door;
   return '';
 }
-export function plateHTML(print, lang = 'en', grade = 2, extra = null, cls = '') {
+export function plateHTML(print, lang = 'en', grade = 2, extra = null, cls = '', { lower = false } = {}) {
   const tone = /exit|sortie|way out|fire/i.test(print) ? 'blue' : cls;
-  return `<button class="plate ${tone}" aria-label="Sign: ${esc(print)}">
-    <span class="pic">${signIcon(print)}</span>
+  const brText = lower ? print.toLowerCase() : print;
+  return `<button type="button" class="plate ${tone}" aria-pressed="false">
+    <span class="pic" aria-hidden="true">${signIcon(print)}</span>
     <span class="ptxt">${esc(print)}${extra ? `<br><span class="ptxt2">${esc(extra[0])}</span>` : ''}</span>
-    ${lineHTML(translate(print, lang, grade))}
+    ${lineHTML(translate(brText, lang, grade))}
     ${extra ? lineHTML(translate(extra[0], extra[1], 1)) : ''}
   </button>`;
 }
@@ -53,14 +55,15 @@ export function signsSection(regionKey) {
   const R = SIGN_REGIONS[region];
   const lang = R.signLang || 'en';
   const grade = R.signLang ? 1 : 2;
+  const opts = { lower: !!R.adaLower };
   const parts = [];
   if (region === 'jp') parts.push(['sg-kana', 'Kana braille', `<p class="lead-p">${esc(JAPANESE.blurb)}</p>${kanaTable()}`]);
-  else parts.push(['sg-read', 'Read these signs', `<div class="sign-gallery">${R.signs.map((s) => plateHTML(s, lang, grade)).join('')}${(R.bilingual || []).map(([en, fr]) => plateHTML(en, 'en', 2, [fr, 'fr'])).join('')}</div>`]);
+  else parts.push(['sg-read', 'Read these signs', `<div class="sign-gallery">${R.signs.map((s) => plateHTML(s, lang, grade, null, '', opts)).join('')}${(R.bilingual || []).map(([en, fr]) => plateHTML(en, 'en', 2, [fr, 'fr'])).join('')}</div>`]);
   parts.push(['sg-how', 'How it works here', textList(R.facts)]);
-  if (R.room) parts.push(['sg-anatomy', 'Anatomy of a room sign', `<div class="anatomy">${plateHTML(R.room, lang, grade)}<ol>
+  if (R.room) parts.push(['sg-anatomy', 'Anatomy of a room sign', `<div class="anatomy">${plateHTML(R.room, lang, grade, null, '', opts)}<ol>
       <li>Raised capitals or a pictogram you can feel.</li>
       <li>Braille directly <b>below</b>, starting at the left.</li>
-      <li>A capital sign, then the word${grade === 2 ? ' — often contracted' : ''}.</li>
+      <li>${R.adaLower ? 'Lowercase braille for generic words (ADA only uses capital signs for proper names, initials and acronyms), often contracted.' : `A capital sign, then the word${grade === 2 ? ' — often contracted' : ''}.`}</li>
       <li>A number sign before the digits.</li>
       <li>Mounted on the handle side of the door, at about shoulder height.</li></ol></div>`]);
   if (R.elevator) parts.push(['sg-elevator', 'Elevator buttons', `<div class="elev-wrap"><div class="elevator">
@@ -70,7 +73,7 @@ export function signsSection(regionKey) {
       }).join('')}
     </div><div class="elev-text">
       <p>Braille sits beside each button, usually on the left. Floors use the number sign: ${cellHTML(IND.number, 'sm')}${cellHTML(LETTERS.b, 'sm')} = 2.</p>
-      <p>★ is the main floor, spelled <b>main</b>: ${cellsHTML(unicodeOf(translate('main', 'en', 2)), 'sm')} (m-a-<span class="acc">in</span>).</p>
+      <p>★ marks the main-entry floor alongside its floor designation (such as ★ 1, ★ G, ★ L, or <b>main</b>: ${cellsHTML(unicodeOf(translate('main', 'en', 2)), 'sm')}, m-a-<span class="acc">in</span>).</p>
       <p>“Open” is ${cellsHTML(unicodeOf(translate('open', 'en', 2)), 'sm')} (o-p-<span class="acc">en</span>); “alarm” uses <span class="acc">ar</span>: <span class="nw">${cellsHTML(unicodeOf(translate('alarm', 'en', 2)), 'sm')}.</span></p>
       <p class="muted small">Outside, the same numbers are on both sides of the door frame.</p></div></div>`]);
   if (R.money) parts.push(['sg-money', 'Feel your money', `<p>Canadian notes carry raised cell-shaped clusters in the top corner. Count them:</p><div class="money">${[5, 10, 20, 50, 100].map((v, i) => { const c = cellHTML(fromDots('123456'), 'sm'); return `<div class="note"><span>${v === 100 ? `${c}<i class="note-gap"></i>${c}` : c.repeat(i + 1)}</span><b>$${v}</b></div>`; }).join('')}</div><p class="muted small">The $100 note has two clusters with a wide smooth gap between them.</p>`]);
@@ -82,7 +85,7 @@ export function signsSection(regionKey) {
       <div class="g2-groups">${parts.map(([id, t, h], i) => foldHTML(id, t, h, i === 0)).join('')}</div>`,
     bind: () => {
       dropdown($('#regionDD'), { label: 'Region', options: Object.entries(SIGN_REGIONS).map(([k, r]) => ({ value: k, label: r.name })), value: region, onChange: (v) => { location.hash = '#/reference/signs/' + v; } });
-      $$('.plate').forEach((p) => p.addEventListener('click', () => p.classList.toggle('decoded')));
+      $$('.plate').forEach((p) => p.addEventListener('click', () => { const on = p.classList.toggle('decoded'); p.setAttribute('aria-pressed', String(on)); }));
     },
   };
 }
@@ -121,19 +124,11 @@ export function grade2Section(key = 'grade2') {
   const catIndex = (cat) => Object.keys(CONTRACTIONS).indexOf(cat);
   // Examples for a sign: two right uses (green tick) and, where it helps, one place it doesn't apply (orange warning).
   const exOf = (e) => G2_EXAMPLES[e.print + '|' + e.cat] || G2_EXAMPLES[e.print];
-  // be-, con- and dis- aren't produced by the translator, so those examples carry their braille; label the first cell with the prefix.
-  const fixedParts = (t, uni, pre) => {
-    const rest = t.slice(pre.length), cells = [...uni].slice(1), tr = translate(rest, 'en', 2);
-    const same = tr.map((x) => x.cells).join('') === cells.join('');
-    return [{ cells: [...uni][0], print: pre, kind: 'contraction' }, ...(same ? tr : [...rest].map((ch, i) => ({ cells: cells[i] || '', print: ch, kind: 'letter' })))];
-  };
-  const exHTML = (x, pre = '') => !x ? '' : [...x.ok.map((t, i) => [t, 'ok', '', x.okBraille && x.okBraille[i]]), ...(x.no ? [[x.no.text, 'no', x.no.note]] : [])].map(([t, k, n, uni]) => `<div class="g2ex ${k}"><span class="g2ex-mark" aria-label="${k === 'ok' ? 'Correct use' : 'Not this sign'}">${k === 'ok' ? icon('check', 16) : icon('warn', 16)}</span><span class="g2ex-c"><span class="g2ex-b">${lineHTML(uni ? fixedParts(t, uni, pre) : translate(t, 'en', 2), { cls: 'sm' })}</span><span class="g2ex-t"><b>${esc(t)}</b>${n ? `<small>${esc(n)}</small>` : ''}</span></span></div>`).join('');
-  // These three only ever follow other letters, so a pale hyphen goes in front.
-  const PRE = { ound: '-', ance: '-', sion: '-' };
-  const row = (e, i) => {
+  const exHTML = (x) => !x ? '' : [...x.ok.map((t) => [t, 'ok', '']), ...(x.no ? [[x.no.text, 'no', x.no.note]] : [])].map(([t, k, n]) => `<div class="g2ex ${k}"><span class="g2ex-mark" aria-label="${k === 'ok' ? 'Correct use' : 'Not this sign'}">${k === 'ok' ? icon('check', 16) : icon('warn', 16)}</span><span class="g2ex-c"><span class="g2ex-b">${lineHTML(translate(t, 'en', 2), { cls: 'sm' })}</span><span class="g2ex-t"><b>${esc(t)}</b>${n ? `<small>${esc(n)}</small>` : ''}</span></span></div>`).join('');
+  const row = (e) => {
     const x = exOf(e);
     const note = e.cat === 'Shortforms' ? (SHORT_SPELL[e.print] || '') : (e.note || (!x && G2_EXAMPLE[e.print] ? 'e.g. ' + G2_EXAMPLE[e.print] : ''));
-    return crowHTML(e.cells, e.print, { kind: 'contraction', note, pre: e.cat === 'Final-letter groupsigns' ? PRE[e.print] || '' : '', ex: exHTML(x, e.print) });
+    return crowHTML(e.cells, e.print, { kind: 'contraction', note, pre: e.cat === 'Final-letter groupsigns' ? '-' : '', ex: exHTML(x) });
   };
   const practiseBtn = (href, t = 'Practise these') => `<div class="practise-row"><a class="btn practise-btn" href="${href}">${t} ${icon('right', 16)}</a></div>`;
   const sample = 'The children went to the park with their father.';
@@ -311,8 +306,8 @@ export const EXTRA_CHARTS = {
       ['Signs', [['3456', 'numeric indicator'], ['346', 'plus'], ['36', 'minus'], ['4 16', 'times'], ['46 34', 'divided by'], ['46 13', 'equals'], ['46', 'decimal point']]]] },
   ar: { name: 'Arabic braille', kind: 'letter',
     blurb: 'Read left to right, even though print Arabic runs right to left. A letter has one cell whatever its position in the word, and many share cells with Latin sound-alikes (ب = b, د = d, ف = f).',
-    examples: [['سلام · peace', grp([['234', 'س'], ['123', 'ل'], ['1', 'ا'], ['134', 'م']])], ['كتاب · book', grp([['13', 'ك'], ['2345', 'ت'], ['1', 'ا'], ['12', 'ب']])]],
-    groups: [['Letters', [['1', 'ا'], ['12', 'ب'], ['2345', 'ت'], ['1456', 'ث'], ['245', 'ج'], ['156', 'ح'], ['1346', 'خ'], ['145', 'د'], ['2346', 'ذ'], ['1235', 'ر'], ['1356', 'ز'], ['234', 'س'], ['146', 'ش'], ['12346', 'ص'], ['1246', 'ض'], ['23456', 'ط'], ['123456', 'ظ'], ['12356', 'ع'], ['126', 'غ'], ['124', 'ف'], ['12345', 'ق'], ['13', 'ك'], ['123', 'ل'], ['134', 'م'], ['1345', 'ن'], ['125', 'ه'], ['2456', 'و'], ['24', 'ي']]]] },
+    examples: [['سلام · peace', grp([['234', 'س'], ['1236', 'لا'], ['134', 'م']])], ['كتاب · book', grp([['13', 'ك'], ['2345', 'ت'], ['1', 'ا'], ['12', 'ب']])]],
+    groups: [['Letters', [['1', 'ا'], ['12', 'ب'], ['2345', 'ت'], ['1456', 'ث'], ['245', 'ج'], ['156', 'ح'], ['1346', 'خ'], ['145', 'د'], ['2346', 'ذ'], ['1235', 'ر'], ['1356', 'ز'], ['234', 'س'], ['146', 'ش'], ['12346', 'ص'], ['1246', 'ض'], ['23456', 'ط'], ['123456', 'ظ'], ['12356', 'ع'], ['126', 'غ'], ['124', 'ف'], ['12345', 'ق'], ['13', 'ك'], ['123', 'ل'], ['1236', 'لا'], ['134', 'م'], ['1345', 'ن'], ['125', 'ه'], ['2456', 'و'], ['24', 'ي']]]] },
   music: { name: 'Music braille', kind: 'contraction',
     blurb: 'Each note is one cell. The top four dots give the pitch (using the shapes of d to j), and dots 3 and 6 give the length. Octave, rests and dynamics have signs of their own.',
     examples: [['Twinkle, twinkle', grp([['1456', 'C'], ['1456', 'C'], ['1256', 'G'], ['1256', 'G'], ['246', 'A'], ['246', 'A'], ['1235', 'G']])], ['A scale in eighth notes', grp(MUSIC_NOTES.map(([n, d]) => [d, n]))]],
@@ -378,7 +373,7 @@ export function scienceSection() {
   const ex = (s) => `<div class="example"><div class="print">${esc(s.print)}</div>${groupsHTML(s.g)}</div>`;
   const parts = [
     ['sc-sym', 'Symbols', `<p class="lead-p">UEB uses extra signs and indicators for technical material. These are the ones used in the examples below.</p><div class="ctable narrow">${SCIENCE_SYMBOLS.map(([c, n]) => crowHTML(c, n, { kind: 'math' })).join('')}</div>`],
-    ['sc-ueb', 'UEB examples', `<p class="muted small">Each group of cells is labelled. In Grade 2 text a grade 1 indicator ⠰ often goes before superscript ⠔ and subscript ⠢ so they aren’t read as “in” and “en”; these examples are in Grade 1 mode.</p><div class="example-grid">${SCIENCE.map(ex).join('')}</div>`],
+    ['sc-ueb', 'UEB examples', `<p class="muted small">Each group of cells is labelled. In Grade 2 text, a grade 1 indicator ⠰ (or grade 1 passage) is needed before superscript ⠔, subscript ⠢, radicals ⠩ / ⠬, and standalone variables like x, y, z or E so they aren’t read as contractions; these examples are shown in Grade 1 mode.</p><div class="example-grid">${SCIENCE.map(ex).join('')}</div>`],
     ['sc-nem', 'Nemeth Code', `<p class="muted small">Still used for maths in many Canadian and US schools.</p><div class="example-grid">${NEMETH.map(ex).join('')}</div>`],
   ];
   return {
@@ -466,9 +461,9 @@ export function quizQuestions(key) {
 }
 export const quizHTML = (key) => `<div class="sg lq-wrap" id="check"><div class="group-title"><h3>Test Yourself${lessonsDone().includes(key) ? '<span class="count lq-done">Done</span>' : ''}</h3><span>${QUIZ_LEN} quick questions. Get ${QUIZ_PASS} right to complete this lesson.</span></div><div class="card lq" id="lq"></div></div>`;
 export function bindQuiz(key) {
-  const box = $('#lq'); if (!box) return;
-  let qs, n, right, first;
-  const start = () => { qs = quizQuestions(key); n = 0; right = 0; show(); };
+  const box = $('#lq'); if (!box) return () => {};
+  let qs, n, right, first, tid = 0, ended = false;
+  const start = () => { clearTimeout(tid); ended = false; qs = quizQuestions(key); n = 0; right = 0; show(); };
   const pips = () => `<div class="lq-pips" role="img" aria-label="Question ${Math.min(n + 1, QUIZ_LEN)} of ${QUIZ_LEN}">${qs.map((_, i) => `<i class="${i < n ? 'past' : i === n ? 'now' : ''}"></i>`).join('')}</div>`;
   function show() {
     box.classList.remove('glow-good', 'glow-bad');
@@ -480,9 +475,14 @@ export function bindQuiz(key) {
     say([`Question ${n + 1}`, Q.q, Q.cells ? cellsLabel(Q.cells) : '', 'Choices: ' + Q.choices.map((c) => c.t).join(', ')].filter(Boolean).join('. '));
   }
   function finish() {
+    ended = true;
     const pass = right >= QUIZ_PASS;
     haptic('done');
-    if (pass) { const d = store.get('learnDone', []); if (!d.includes(key)) store.set('learnDone', [...d, key]); }
+    if (pass) {
+      const d = store.get('learnDone', []);
+      if (!d.includes(key)) store.set('learnDone', [...d, key]);
+      checkMilestones();
+    }
     box.classList.remove('glow-good', 'glow-bad');
     box.innerHTML = `<div class="lq-score ${pass ? 'pass' : ''}">${pass ? icon('check', 30) : ''}<b>${right} of ${QUIZ_LEN}</b></div>
       <p class="lq-q">${pass ? 'Lesson complete.' : `Get ${QUIZ_PASS} right to complete this lesson.`}</p>
@@ -492,8 +492,7 @@ export function bindQuiz(key) {
     announce(`${right} of ${QUIZ_LEN}. ${pass ? 'Lesson complete.' : `Get ${QUIZ_PASS} right to complete this lesson.`}`);
     refocus(box, $('.lq-score', box));
   }
-  box.onclick = (e) => {
-    const b = e.target.closest('.choice');
+  const choose = (b) => {
     if (!b || b.classList.contains('right') || b.classList.contains('wrong') || $('.choice.right', box)) return;
     const ok = b.dataset.t === qs[n].answer;
     if (ok && first) right++;
@@ -503,9 +502,22 @@ export function bindQuiz(key) {
     feedback(ok);
     b.classList.add(ok ? 'right' : 'wrong');
     if (!ok && $$('.choice.wrong', box).length >= 2) { const r = $$('.choice', box).find((x) => x.dataset.t === qs[n].answer); if (r) { r.classList.add('reveal'); announce(`The answer is ${qs[n].answer}`); } }
-    if (ok) setTimeout(() => { if (!box.isConnected) return; n++; if (n < QUIZ_LEN) show(); else finish(); }, 650);
+    if (ok) tid = setTimeout(() => { if (!box.isConnected) return; n++; if (n < QUIZ_LEN) show(); else finish(); }, 650);
   };
+  box.onclick = (e) => choose(e.target.closest('.choice'));
+  const onKey = (e) => {
+    if (!box.isConnected || overlayOpen() || e.metaKey || e.ctrlKey || e.altKey || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || nativeKey(e)) return;
+    if (ended) { if (e.key === 'Enter' && box.contains(document.activeElement)) { e.preventDefault(); start(); } return; }
+    if (/^[1-4]$/.test(e.key)) {
+      const btns = $$('.choice', box);
+      if (!btns.length || btns.some((x) => /^[0-9]$/.test(x.dataset.t))) return;
+      const b = btns[Number(e.key) - 1];
+      if (b) { e.preventDefault(); choose(b); }
+    }
+  };
+  document.addEventListener('keydown', onKey);
   start();
+  return () => { clearTimeout(tid); document.removeEventListener('keydown', onKey); };
 }
 // Learn landing page: the lessons in order with progress, then the reference sections.
 export function learnIndex() {
@@ -546,10 +558,12 @@ views.reference = (q, sub, sub2) => {
     if (nx) $$(`.row a.btn[href="#/reference/${nx[0]}"]`, view).forEach((a) => { const r = a.parentElement; a.remove(); if (!r.children.length) r.remove(); });
   }
   if (sec.bind) sec.bind();
-  if (lesson) bindQuiz(key);
+  const offQuiz = lesson ? bindQuiz(key) : null;
   markMulti(view);
   view.onclick = (ev) => {
-    const l = ev.target.closest('.letter[data-l]'); if (l) openSheet(letterDetail(l.dataset.l), { title: 'Letter ' + l.dataset.l });
+    const b = ev.target.closest('[data-dict]'); if (!b) return;
+    const e = DICT[Number(b.dataset.dict)]; if (!e) return;
+    openSheet(e.group === 'Letters' ? letterDetail(e.print) : symbolDetail(e), { title: e.group === 'Letters' ? 'Letter ' + e.print : e.print });
   };
-  return () => { view.onclick = null; };
+  return () => { if (offQuiz) offQuiz(); view.onclick = null; };
 };

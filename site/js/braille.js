@@ -181,7 +181,7 @@ for (const [p, d] of CONTRACTIONS['Strong contractions'].items) g(p, d);
 for (const [p, d] of CONTRACTIONS['Strong groupsigns'].items) g(p, d, p === 'ing' ? 'notStart' : 'any');
 for (const [p, d] of CONTRACTIONS['Final-letter groupsigns'].items) g(p, d, 'notStart');
 ['one', 'some', 'ever', 'day', 'part', 'time', 'name', 'work', 'there', 'mother', 'father', 'ought', 'through', 'where', 'under', 'know', 'here', 'right',
-  'lord', 'question', 'young', 'character', 'word', 'world', 'spirit', 'many'].forEach((w) => {
+  'lord', 'question', 'young', 'character', 'word', 'world', 'spirit', 'many', 'upon'].forEach((w) => {
   const it = CONTRACTIONS['Initial-letter contractions'].items.find((x) => x[0] === w);
   g(w, it[1]);
 });
@@ -196,13 +196,17 @@ const BLOCK = {
   tournament: ['name'], tournaments: ['name'], ornament: ['name'], ornaments: ['name'], ornamental: ['name'],
   nowhere: ['ow'], wherever: ['where'],
   mishap: ['sh'], mishaps: ['sh'], dishearten: ['sh'], fruity: ['ity'],
+  sword: ['word'], swords: ['word'], theses: ['these'], ethereal: ['there'],
+  enamel: ['name'], enameled: ['name'], enamelled: ['name'], unamended: ['name'],
+  somersault: ['some'], somersaults: ['some'], somerset: ['some'],
+  germany: ['many'], romany: ['many'], coney: ['one'], anemone: ['one'], anemones: ['one'],
 };
 // be-, con- and dis- go only at the start of a word, and only when they make the first syllable.
 const PREFIX = [['dis', fromDots('256')], ['con', fromDots('25')], ['be', fromDots('23')]];
 const VOWEL = /[aeiouy]/;
-const BE_YES = /^(being|bestow|bespoke|bespectacled)/;
+const BE_YES = /^(being|bestow|bespoke|bespectacled|besmirch)/;
 const BE_NOT_RE = /^(benef|benedict|bever|bedouin)/;
-const BE_NOT = new Set(['bedroom', 'bedrooms', 'bedrock', 'beneficial', 'beneficiary', 'benefited', 'benefit', 'benefits', 'beverage', 'beverages', 'bevel', 'beret', 'beryl', 'bevy', 'beluga', 'begonia']);
+const BE_NOT = new Set(['bedroom', 'bedrooms', 'bedrock', 'beneficial', 'beneficiary', 'benefited', 'benefit', 'benefits', 'beverage', 'beverages', 'bevel', 'bezel', 'beret', 'beryl', 'bevy', 'beluga', 'begonia']);
 function prefixOf(s) {
   for (const [p, cell] of PREFIX) {
     if (!s.startsWith(p) || s.length <= p.length) continue;
@@ -217,6 +221,7 @@ function prefixOf(s) {
 }
 // Shortforms and whole-word-only initial-letter signs also work with these endings: friends, goodness, words, theirs.
 const SUFFIX_OK = new Set([...CONTRACTIONS.Shortforms.items, ...CONTRACTIONS['Initial-letter contractions'].items].map(([w]) => w));
+SUFFIX_OK.delete('these'); // "theses" is the plural of thesis, not these + s
 const SUFFIXES = ['ness', 'ly', 's'];
 
 const LABELS = {}; // cell string -> readable name for grade 2 parts
@@ -228,11 +233,13 @@ const P = (cells, print, kind, note = '') => ({ cells, print, kind, note });
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k); // "constructor" is a word too
 // Patterns for whole families of words: re-act (prefix), south-east and Shang-hai (compounds).
 const BLOCK_RE = [
-  [/^(over)?re(act|affirm|appear|assur|assign|assess|align|agent|adjust|awaken|arrang)|^preamble|^deactiv|eaway|pineapple/, ['ea']],
-  [/^(south|north)east/, ['the']], [/t(house|hood|hill|hold|hole|hand|heart|head)/, ['th', 'the']],
+  [/^(over)?re(act|affirm|appear|assur|assign|assess|align|agent|adjust|awaken|arrang)|^preamble|^deactiv|eaway|pineapple|^(un|over|mid)ea(sy|si|ten|t|st)/, ['ea']],
+  [/^(south|north)east/, ['the', 'ea']], [/t(house|hood|hill|hold|hole|hand|heart|head)/, ['th', 'the']],
   [/ssh|^mishandl/, ['sh']], [/^shanghai/, ['gh']], [/^(micr|kil)owa/, ['ow']], [/^(bi|micr|retr|styr|tw|ins)of/, ['of']],
   [/^(takedown|daredevil)/, ['ed']], [/^painstak/, ['st']], [/^(toenail|bottleneck)/, ['en']],
-  [/^(centime|multime|sentiment)/, ['time']], [/^ornament/, ['name']], [/^isome/, ['some']], [/^here(s|tic|dit)/, ['here']],
+  [/^(centime|multime|sentiment)/, ['time']], [/^ornament/, ['name']], [/^isome/, ['some']],
+  [/^here(s|tic|dit)|(^|atmo|hemi|bio|strato|litho|hydro|iono|tropo)sphere/, ['here']],
+  [/(^|dis)honest|^monet(ar|iz)|^phonet/, ['one']],
 ];
 // Signs that would cut across syllables in these spots: st-o-n-ed, pris-o-n-er, be-l-i-e-v-er, r-e-v-er-se.
 const AVOID = {
@@ -243,6 +250,7 @@ const AVOID = {
   under: (pre) => pre.endsWith('a'), // l-a-u-n-d-er
   some: (pre, post) => post === 'd', // bl-o-s-s-o-m-ed
   ever: (pre, post) => /[ie]$/.test(pre) || /(^|ir|un|non|pre)r$/.test(pre) && !post.startsWith('en') || /pers$/.test(pre),
+  upon: (pre) => pre.endsWith('co'), // cou-pon
 };
 const blockFor = (s) => [...(has(BLOCK, s) ? BLOCK[s] : []), ...BLOCK_RE.filter(([re]) => re.test(s)).flatMap(([, b]) => b)];
 
@@ -257,7 +265,9 @@ function contractRun(s, whole) {
   if (whole) {
     for (const suf of SUFFIXES) {
       const base = s.slice(0, -suf.length);
-      if (s.endsWith(suf) && base.length > 1 && SUFFIX_OK.has(base) && has(WORDSIGN, base)) return [P(WORDSIGN[base], base, 'contraction', LABELS[base] || 'wordsign'), ...contractRun('x' + suf, false).slice(1)];
+      if (s.endsWith(suf) && base.length > 1 && SUFFIX_OK.has(base) && has(WORDSIGN, base) && (!has(SF_END, base) || SF_END[base].includes(suf))) {
+        return [P(WORDSIGN[base], base, 'contraction', LABELS[base] || 'wordsign'), ...contractRun('x' + suf, false).slice(1)];
+      }
     }
     const sf = shortformIn(s);
     if (sf) return sf;
@@ -273,19 +283,19 @@ function contractRun(s, whole) {
 // Endings that keep a shortform's sign: friends, greatest, received (rcv-d), receivers.
 const SF_END = {
   '': ['s'], great: ['s', 'er', 'est', 'ly', 'ness'], quick: ['s', 'er', 'est', 'ly', 'ness', 'en', 'ie', 'ies'],
-  friend: ['s', 'ly', 'lier', 'liest', 'lies', 'liness', 'ship', 'ships', 'less'], good: ['s', 'ness', 'ly', 'y', 'ie', 'ies'],
-  blind: ['s', 'ly', 'ness'], little: ['r', 'st'], letter: ['s', 'ed', 'ing'], afternoon: ['s'], afterward: ['s'],
-  first: ['ly', 's'], braille: ['d', 's'], paid: [], said: [], must: ['s'], should: [], could: [], would: [], children: [],
+  friend: ['s', 'ed', 'ing', 'ly', 'lier', 'liest', 'lies', 'liness', 'ship', 'ships', 'less'], good: ['s', 'ness', 'ly', 'y', 'ie', 'ies'],
+  blind: ['s', 'ly', 'ness'], little: ['d', 'r', 'st'], letter: ['s', 'ed', 'ing'], afternoon: ['s'], afterward: ['s'],
+  first: ['ly', 's'], braille: ['d', 'r', 'rs', 's'], paid: [], said: [], must: ['s'], should: [], could: [], would: [], children: [],
 };
 const SF_END_E = ['d', 'r', 'rs', 's']; // receive, declare, rejoice and the rest
 // Words that can come before a shortform in a compound, and shortforms that start compounds: girlfriend, goodbye.
 const SF_START = {
-  un: ['necessary', 'said', 'paid', 'friendly'], girl: ['friend'], boy: ['friend'], best: ['friend'], school: ['friend', 'children'],
+  un: ['necessary', 'said', 'paid', 'friend'], girl: ['friend'], boy: ['friend'], best: ['friend'], school: ['friend', 'children'],
   grand: ['children'], step: ['children'], god: ['children'], news: ['letter'], under: ['paid'], over: ['paid'], pre: ['paid'],
   re: ['paid'], be: ['friend', 'little'], here: ['about', 'after'], there: ['about', 'after'], where: ['about'],
-  herein: ['after'], round: ['about'],
+  herein: ['after'], round: ['about'], color: ['blind'], colour: ['blind'],
 };
-const SF_COMPOUND = new Set(['after', 'good', 'first', 'blind', 'quick']);
+const SF_COMPOUND = new Set(['after', 'before', 'good', 'great', 'first', 'blind', 'quick', 'letter']);
 function shortformIn(s) {
   for (const pre of ['', ...Object.keys(SF_START)]) {
     if (!s.startsWith(pre)) continue;
@@ -332,7 +342,8 @@ function contractLetters(s, whole, noPrefix = false) {
       // A lower sign (ea, bb…) gives way to an upper one that starts on its second letter: n-e-ar, not n-ea-r.
       if (rule === 'middle' && GROUPS.some(([q, , r]) => r !== 'middle' && q.length > 1 && s.startsWith(q, i + 1) && !block.includes(q))) continue;
       if (has(AVOID, p) && AVOID[p](s.slice(0, i), s.slice(i + p.length))) continue;
-      if (whole && p === s && !['er', 'ed', 'ow'].includes(p)) continue; // st alone is s-t, not still; er, ed, ow keep their sign
+      if (p === s && (p === 'in' || p === 'en')) continue; // part-word lower groupsigns never stand for the whole run
+      if (whole && p === s && !['er', 'ed', 'ow', 'ar', 'gh'].includes(p)) continue; // st alone is s-t, not still; er, ed, ow, ar, gh keep their sign
       consider(p, cells, 'contraction');
     }
     consider(s[i], LETTERS[s[i]], 'letter');
@@ -346,7 +357,7 @@ function contractLetters(s, whole, noPrefix = false) {
   return out;
 }
 
-const HYPHENS = ['-', '–', '—'];
+const BOUNDS = ['-', '–', '—', '/'];
 // Accented letters: a modifier (dots 4-5 plus a mark) before the plain letter: café = c-a-f-⠘⠌-e.
 const ACCENT = { '́': ['45 34', 'acute accent'], '̀': ['45 16', 'grave accent'], '̂': ['45 146', 'circumflex'], '̈': ['45 25', 'diaeresis'], '̧': ['45 12346', 'cedilla'], '̃': ['45 12456', 'tilde'], '̊': ['45 1246', 'ring'] };
 const accentOf = (c) => { const d = c.normalize('NFD'); return d.length === 2 && /[a-z]/i.test(d[0]) && ACCENT[d[1]] ? [d[0], ACCENT[d[1]]] : null; };
@@ -354,21 +365,30 @@ const baseOf = (c) => (accentOf(c) ? accentOf(c)[0] : c);
 const isLetter = (c) => /[a-z]/i.test(c) || !!accentOf(c);
 const isDigit = (c) => /[0-9]/.test(c);
 const isUpper = (c) => /[A-Z]/.test(baseOf(c));
-// Symbols beyond the punctuation lessons, so they are not left blank.
+const hasUpperDot = (cell) => { const v = cell.charCodeAt(0) - 0x2800; return (v & 9) !== 0; }; // dot 1 (bit 0) or dot 4 (bit 3)
+// Symbols beyond the punctuation lessons, so they are not left blank. Third element true = takes Grade 1 indicator in Grade 2.
 const UEB_MORE = {
   '[': ['46 126', 'open square bracket'], ']': ['46 345', 'close square bracket'], '{': ['456 126', 'open curly bracket'], '}': ['456 345', 'close curly bracket'],
   '<': ['4 126', 'less than'], '>': ['4 345', 'greater than'], '~': ['4 35', 'tilde'], _: ['46 36', 'underscore'], '\\': ['456 16', 'backslash'], '|': ['456 1256', 'vertical bar'],
   '€': ['4 15', 'euro'], '£': ['4 123', 'pound'], '¢': ['4 14', 'cent'], '¥': ['4 13456', 'yen'], '§': ['45 234', 'section'], '¶': ['45 1234', 'paragraph'],
   '©': ['45 14', 'copyright'], '®': ['45 1235', 'registered'], '™': ['45 2345', 'trademark'], '…': ['256 256 256', 'ellipsis'], '•': ['456 256', 'bullet'],
-  '‘': ['6 236', 'open single quote'], '−': ['5 36', 'minus'], '^': ['4 26', 'caret'], '→': ['56 1256 135', 'right arrow'], '←': ['56 1256 246', 'left arrow'],
-  '«': ['45 236', 'open angle quote'], '»': ['45 356', 'close angle quote'],
+  '‘': ['6 236', 'open single quote'], '−': ['5 36', 'minus'], '^': ['4 26', 'caret'], '→': ['1256 135', 'right arrow', true], '←': ['1256 246', 'left arrow', true],
+  '«': ['456 236', 'open angle quote'], '»': ['456 356', 'close angle quote'],
 };
 // Lower cells that would read as a word when they stand alone (? is also "his"), so they take the grade 1 symbol.
 const LOWER_WORDS = new Set(['23', '26', '2356', '236', '35', '356'].map(fromDots));
+// Punctuation characters whose UEB cells contain an upper dot (dot 1 or dot 4), allowing lower wordsigns in/enough.
+const UPPER_PUNCT = new Set([...Object.entries(UEB_PUNCT).filter(([, v]) => v && [...v[0]].some(hasUpperDot)).map(([k]) => k), ...Object.entries(UEB_MORE).filter(([, v]) => [...cellsOf(v[0])].some(hasUpperDot)).map(([k]) => k)]);
 
 // Three or more words in capitals make a capitals passage: ⠠⠠⠠ before, ⠠⠄ after the last.
+// Numbers or symbols without letters inside the span don't break the passage (UEB §8.5.2).
 function capsPassages(words) {
-  const caps = words.map((w) => /^\s*$/.test(w) ? null : /[a-z]/i.test(w.normalize('NFD')) && ![...w].some((c) => isLetter(c) && !isUpper(c)));
+  const caps = words.map((w) => {
+    if (/^\s*$/.test(w)) return null;
+    const hasLat = /[a-z]/i.test(w.normalize('NFD'));
+    if (!hasLat) return null;
+    return ![...w].some((c) => isLetter(c) && !isUpper(c));
+  });
   const start = new Set(); const end = new Set();
   for (let i = 0; i < words.length;) {
     if (caps[i] !== true) { i++; continue; }
@@ -381,14 +401,16 @@ function capsPassages(words) {
 }
 
 // Mixed case (McDonald, CDs, iPhone) or accented letters: capitals marked inside the word, each piece contracted.
-function mixedRun(run, grade, atStart) {
+function mixedRun(run, grade, atStart, inPassage = false) {
   const out = [];
-  const pieces = run.match(/[A-ZÀ-ÖØ-Þ]+[^A-ZÀ-ÖØ-Þ]*|[^A-ZÀ-ÖØ-Þ]+/g) || [];
+  const pieces = run.match(/[A-ZÀ-ÖØ-ÞŸ]+[^A-ZÀ-ÖØ-ÞŸ]*|[^A-ZÀ-ÖØ-ÞŸ]+/g) || [];
   pieces.forEach((pc, n) => {
     const capLen = [...pc].findIndex((c) => !isUpper(c));
     const nCap = capLen < 0 ? pc.length : capLen;
-    if (nCap >= 2) out.push(P(IND.capital + IND.capital, '', 'indicator', 'capitals word'));
-    else if (nCap === 1) out.push(P(IND.capital, '', 'indicator', 'capital'));
+    if (!inPassage) {
+      if (nCap >= 2) out.push(P(IND.capital + IND.capital, '', 'indicator', 'capitals word'));
+      else if (nCap === 1) out.push(P(IND.capital, '', 'indicator', 'capital'));
+    }
     const spell = (str, first) => {
       // split on accented letters, contract the plain stretches
       let buf = '';
@@ -406,7 +428,7 @@ function mixedRun(run, grade, atStart) {
       }
       flush();
     };
-    if (nCap >= 2 && nCap < pc.length) {
+    if (!inPassage && nCap >= 2 && nCap < pc.length) {
       spell(pc.slice(0, nCap), atStart && n === 0);
       out.push(P(IND.capital + fromDots('3'), '', 'indicator', 'capitals terminator'));
       spell(pc.slice(nCap), false);
@@ -422,6 +444,7 @@ export function translateEnglish(text, grade = 1) {
   const passage = capsPassages(words);
   let inPassage = false;
   let quoteOpen = false;
+  let singleQuoteOpen = false;
   words.forEach((w, wi) => {
     if (!w) return;
     if (/^\s+$/.test(w)) {
@@ -432,21 +455,26 @@ export function translateEnglish(text, grade = 1) {
     const wordStart = parts.length;
     // core letters for whole-word detection
     const lettersOnly = w.replace(/^[^a-z0-9À-ɏ]+|[^a-z0-9À-ɏ]+$/gi, '');
-    const allCaps = lettersOnly.length >= 2 && [...lettersOnly].every((c) => isLetter(c) && isUpper(c));
+    const allCaps = [...lettersOnly].filter(isLetter).length >= 2 && [...lettersOnly].every((c) => isUpper(c) || c === "'" || c === '’');
+    const isSimpleFrac = /^\d+\/\d+$/.test(lettersOnly);
     let capsWordDone = false;
     let i = 0;
     let numMode = false;
+    let g1Word = false; // UEB §6.5: numeric indicator sets Grade 1 mode for the rest of the symbol-sequence
     if (passage.start.has(wi)) inPassage = true;
     let passageOpen = passage.start.has(wi);
+    let lastWordContent = -1;
     while (i < w.length) {
       const c = w[i];
       if (isDigit(c)) {
-        if (!numMode) { parts.push(P(IND.number, '#', 'indicator', 'number sign')); numMode = true; }
+        if (!numMode) { parts.push(P(IND.number, '#', 'indicator', 'number sign')); numMode = true; g1Word = true; }
         parts.push(P(LETTERS[DIGIT_LETTER[c]], c, 'digit'));
+        lastWordContent = parts.length;
         i++;
-        // decimal point or thousands comma inside a number keeps number mode
-        if ((w[i] === '.' || w[i] === ',') && isDigit(w[i + 1] || '')) {
+        // decimal point or thousands comma inside a number keeps number mode (and before a–j, e.g. 3.a)
+        if ((w[i] === '.' || w[i] === ',') && (isDigit(w[i + 1] || '') || isLetter(w[i + 1] || ''))) {
           parts.push(w[i] === '.' ? P(fromDots('256'), '.', 'punct', 'decimal point') : P(fromDots('2'), ',', 'punct', 'numeric comma'));
+          lastWordContent = parts.length;
           i++;
         }
         continue;
@@ -456,28 +484,60 @@ export function translateEnglish(text, grade = 1) {
         while (j < w.length && isLetter(w[j])) j++;
         const run = w.slice(i, j);
         // Only lowercase a–j can be mistaken for digits; a capital sign already ends number mode.
-        if (numMode && /^[a-j]/.test(baseOf(run[0]))) parts.push(P(IND.grade1, '', 'indicator', 'grade 1 indicator (letter after number)'));
+        const needG1AfterNum = numMode && /^[a-j]/.test(baseOf(run[0]));
+        if (needG1AfterNum) parts.push(P(IND.grade1, '', 'indicator', 'grade 1 indicator (letter after number)'));
         numMode = false;
         if (passageOpen) { parts.push(P(IND.capital + IND.capital + IND.capital, '', 'indicator', 'capitals passage')); passageOpen = false; }
         const lower = run.toLowerCase();
-        // A hyphen or dash also bounds a word: so-called, x-ray, mother-in-law.
-        const segStart = Math.max(...HYPHENS.map((h) => (i ? w.lastIndexOf(h, i - 1) : -1))) + 1;
-        const segEnd = Math.min(...HYPHENS.map((h) => { const k = w.indexOf(h, j); return k < 0 ? w.length : k; }));
+        // Hyphen, dash or slash bounds a word: so-called, x-ray, mother-in-law, x/y, either/or.
+        const segStart = Math.max(...BOUNDS.map((h) => (i ? w.lastIndexOf(h, i - 1) : -1))) + 1;
+        const segEnd = Math.min(...BOUNDS.map((h) => { const k = w.indexOf(h, j); return k < 0 ? w.length : k; }));
         const seg = w.slice(segStart, segEnd);
         const segLetters = seg.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
-        // it's, that's, you'll, can't: the wordsign is still used before the apostrophe.
-        const apos = segLetters.match(/^([A-Za-z]+)['’](s|ll|d|re|ve|m|t)$/);
-        let whole = run === segLetters || (apos && run === apos[1] && i === segStart + seg.indexOf(apos[1]));
-        // be, were, his and was are spelled out (other contractions still apply: w-er-e) when punctuation touches them.
-        if (whole && ['be', 'were', 'his', 'was'].includes(lower) && lettersOnly !== w) whole = false;
+        // it's, that's, you'll, can't, IT'S: the wordsign is still used before the apostrophe.
+        const apos = segLetters.match(/^([A-Za-z]+)['’](s|ll|d|re|ve|m|t)$/i);
+        // couldn't, wouldn't, shouldn't, mustn't, hadn't: base keeps its sign before n't.
+        const ntMatch = segLetters.match(/^(could|would|should|must|had)n['’]t$/i);
+        let whole = !g1Word && (run === segLetters || (apos && run === apos[1] && i === segStart + seg.indexOf(apos[1])));
+        // Lower-sign rules (UEB §10.5.2–10.5.3):
+        // be, were, his, was never contract in contact with ANY punctuation (including internal apostrophes/hyphens).
+        if (whole && ['be', 'were', 'his', 'was'].includes(lower) && w !== run) whole = false;
+        // in, enough touching punctuation require at least one upper dot (dot 1 or dot 4) in the unspaced sequence.
+        if (whole && ['in', 'enough'].includes(lower) && w !== run) {
+          const otherHasUpper = [...w].some((ch, idx) => (idx < i || idx >= j) && (isLetter(ch) || isDigit(ch) || UPPER_PUNCT.has(ch)));
+          if (!otherHasUpper) whole = false;
+        }
+        const effGrade = g1Word ? 1 : grade;
         const plain = /^[a-z]+$/i.test(run);
         const simple = plain && (inPassage || allCaps || /^[A-Z]?[a-z]*$/.test(run) || /^[A-Z]+$/.test(run));
         if (!simple) {
-          parts.push(...mixedRun(run, grade, i === segStart));
+          parts.push(...mixedRun(run, effGrade, i === segStart, inPassage));
+          lastWordContent = parts.length;
           i = j;
           continue;
         }
-        // capitals
+        // Build the word's contracted/uncontracted parts first so any leading Grade 1 indicator precedes capitals (UEB §5.6.1).
+        let wordParts;
+        let preG1 = null;
+        if (effGrade === 2) {
+          if (ntMatch && run.toLowerCase() === (ntMatch[1] + 'n').toLowerCase() && i === segStart + seg.indexOf(run)) {
+            const base = ntMatch[1].toLowerCase();
+            wordParts = [P(WORDSIGN[base], run.slice(0, base.length), 'contraction', LABELS[base] || 'wordsign'), P(LETTERS.n, run.slice(base.length), 'letter')];
+          } else if (whole && lower.length === 1 && !'aio'.includes(lower)) {
+            preG1 = P(IND.grade1, '', 'indicator', 'grade 1 indicator (lone letter)');
+            wordParts = [P(LETTERS[lower], run, 'letter')];
+          } else {
+            const cp = contractRun(lower, whole);
+            if (cp[0]?.cells === IND.grade1 && cp[0].kind === 'indicator') preG1 = cp.shift();
+            let k = 0;
+            for (const p of cp) { p.print = run.slice(k, k + p.print.length); k += p.print.length; }
+            wordParts = cp;
+          }
+        } else {
+          wordParts = [...run].map((ch) => P(LETTERS[ch.toLowerCase()], ch, 'letter'));
+        }
+        if (preG1) parts.push(preG1);
+        // capitals (always after any Grade 1 indicator)
         if (inPassage) {
           // the passage indicator covers every letter
         } else if (allCaps) {
@@ -487,47 +547,64 @@ export function translateEnglish(text, grade = 1) {
         } else if (/^[A-Z]/.test(run)) {
           parts.push(P(IND.capital, '', 'indicator', 'capital'));
         }
-        if (grade === 2) {
-          if (whole && lower.length === 1 && !'aio'.includes(lower)) {
-            parts.push(P(IND.grade1, '', 'indicator', 'grade 1 indicator (lone letter)'));
-            parts.push(P(LETTERS[lower], run, 'letter'));
-          } else {
-            const cp = contractRun(lower, whole);
-            // carry original case for display
-            let k = 0;
-            for (const p of cp) { p.print = run.slice(k, k + p.print.length); k += p.print.length; parts.push(p); }
-          }
-        } else {
-          for (const ch of run) parts.push(P(LETTERS[ch.toLowerCase()], ch, 'letter'));
-        }
+        parts.push(...wordParts);
+        lastWordContent = parts.length;
         i = j;
         continue;
       }
       // A number that starts with its decimal point: .5 is the number sign, then the point.
       if (c === '.' && !numMode && isDigit(w[i + 1] || '')) {
         parts.push(P(IND.number, '#', 'indicator', 'number sign'), P(fromDots('256'), '.', 'punct', 'decimal point'));
-        numMode = true; i++; continue;
+        numMode = true; g1Word = true; lastWordContent = parts.length; i++; continue;
+      }
+      // Simple numeric fraction (UEB §11.3.1): 1/2 uses numeric fraction line ⠌ and continues numeric mode.
+      if (c === '/' && numMode && isSimpleFrac && isDigit(w[i + 1] || '')) {
+        parts.push(P(fromDots('34'), '/', 'punct', 'fraction line'));
+        lastWordContent = parts.length;
+        i++; continue;
+      }
+      // Leading ASCII minus before a number (e.g. -25°C, -.5): UEB minus ⠐⠤ rather than hyphen ⠤.
+      if (c === '-' && (i === 0 || '([{“‘'.includes(w[i - 1])) && (isDigit(w[i + 1] || '') || (w[i + 1] === '.' && isDigit(w[i + 2] || '')))) {
+        parts.push(P(seq('5', '36'), '−', 'punct', 'minus'));
+        numMode = false; g1Word = false; i++; continue;
       }
       numMode = false;
+      if (BOUNDS.includes(c)) g1Word = false;
       const code = c.charCodeAt(0);
       if (c === '"') {
         parts.push(quoteOpen ? P(fromDots('356'), '”', 'punct', 'close quote') : P(fromDots('236'), '“', 'punct', 'open quote'));
         quoteOpen = !quoteOpen;
+      } else if (c === '‘') {
+        singleQuoteOpen = true;
+        parts.push(P(cellsOf(UEB_MORE['‘'][0]), '‘', 'punct', UEB_MORE['‘'][1]));
+      } else if (c === '’' && singleQuoteOpen && !(isLetter(w[i - 1] || '') && isLetter(w[i + 1] || ''))) {
+        singleQuoteOpen = false;
+        parts.push(P(seq('6', '356'), '’', 'punct', 'close single quote'));
       } else if (code >= 0x2800 && code <= 0x28ff) {
         parts.push(P(c, c, 'punct', 'braille cell')); // braille typed or pasted in stays as it is
       } else if (UEB_PUNCT[c]) {
         parts.push(P(UEB_PUNCT[c][0], c, 'punct', UEB_PUNCT[c][1]));
       } else if (has(UEB_MORE, c)) {
-        parts.push(P(cellsOf(UEB_MORE[c][0]), c, 'punct', UEB_MORE[c][1]));
+        const entry = UEB_MORE[c];
+        if (entry[2] && grade === 2) parts.push(P(IND.grade1, '', 'indicator', 'grade 1 symbol'));
+        parts.push(P(cellsOf(entry[0]), c, 'punct', entry[1]));
       } else {
         parts.push(P(fromDots(''), c, 'unknown', 'not in this table'));
       }
       i++;
     }
-    // A lone lower sign such as ? would read as a word (his), so it takes the grade 1 symbol.
+    // In Grade 2, a lone lower sign such as ? would read as a word (his), so it takes the grade 1 symbol.
     const mine = parts.slice(wordStart);
-    if (mine.length === 1 && mine[0].kind === 'punct' && LOWER_WORDS.has(mine[0].cells)) parts.splice(wordStart, 0, P(IND.grade1, '', 'indicator', 'grade 1 symbol'));
-    if (passage.end.has(wi)) { parts.push(P(IND.capital + fromDots('3'), '', 'indicator', 'capitals terminator')); inPassage = false; }
+    if (grade === 2 && mine.length === 1 && mine[0].kind === 'punct' && LOWER_WORDS.has(mine[0].cells)) {
+      parts.splice(wordStart, 0, P(IND.grade1, '', 'indicator', 'grade 1 symbol'));
+      if (lastWordContent > wordStart) lastWordContent++;
+    }
+    if (passage.end.has(wi)) {
+      // Close capitals passage right after the last letter/digit (inside trailing closing quotes/brackets).
+      const at = lastWordContent > wordStart ? lastWordContent : parts.length;
+      parts.splice(at, 0, P(IND.capital + fromDots('3'), '', 'indicator', 'capitals terminator'));
+      inPassage = false;
+    }
   });
   return parts;
 }
@@ -566,7 +643,7 @@ const LANG = {
     capital: null,
     number: 'standard',
     extra: { ä: '345', ö: '246', ü: '1256', ß: '2346' },
-    punct: { ',': '2', ';': '23', ':': '25', '.': '3', '?': '26', '!': '235', '-': '36', '(': '2356', ')': '2356', '„': '236', '“': '356', "'": '6', '’': '6' },
+    punct: { ',': '2', ';': '23', ':': '25', '.': '3', '?': '26', '!': '235', '-': '36', '(': '2356', ')': '2356', '„': '236', '“': '356', '”': '356', '"': '236', "'": '6', '’': '6' },
   },
   ru: {
     name: 'Русский',
@@ -607,7 +684,7 @@ export function translateOther(text, code) {
     const d = c.normalize('NFD');
     return { base: [...d][0], tonos: d.includes('́'), dia: d.includes('̈') };
   };
-  const chars = [...(L.accent ? text.normalize('NFC') : text)];
+  const chars = [...text.normalize('NFC')];
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i];
     const low = ch.toLocaleLowerCase();
@@ -631,6 +708,7 @@ export function translateOther(text, code) {
       const a = split(low);
       if (L.map[a.base] && (a.tonos || a.dia)) {
         if (ch !== low) parts.push(P(L.capital, '', 'indicator', 'capital'));
+        // In Modern Greek Braille, dialytika has no separate sign (it simply prevents diphthong contraction).
         if (a.tonos) parts.push(P(fromDots(L.accent), '', 'indicator', 'accent'));
         parts.push(P(fromDots(L.map[a.base]), ch, 'letter'));
         continue;

@@ -96,8 +96,10 @@ views[''] = () => {
 
   // Learn
   const secs = REF_SECTIONS.filter(([k]) => k !== 'cheatsheet');
-  const secName = (k) => REF_SECTIONS.find(([x]) => x === k)[1];
-  const lastSec = store.get('refSec', null);
+  const validSec = (k) => REF_SECTIONS.some(([x]) => x === k);
+  const secName = (k) => REF_SECTIONS.find(([x]) => x === k)?.[1] || 'Overview';
+  const rawLast = store.get('refSec', null);
+  const lastSec = validSec(rawLast) ? rawLast : (seen.slice().reverse().find(validSec) || 'overview');
   const doneL = lessonsDone();
   // Up next: the first unfinished section after the one being read, wrapping round to earlier ones.
   const li = Math.max(0, secs.findIndex(([k]) => k === lastSec));
@@ -105,7 +107,7 @@ views[''] = () => {
   let lA, lB;
   if (!seen.length) { lA = card('#/reference/overview', 'Start here', 'Overview', SEC_DESC.overview, true); lB = card('#/reference/alphabet', 'Then', 'Alphabet', 'a–j first'); }
   else {
-    lA = card(`#/reference/${lastSec}`, 'Continue', secName(lastSec), SEC_DESC[lastSec]);
+    lA = card(`#/reference/${lastSec}`, 'Continue', secName(lastSec), SEC_DESC[lastSec] || '');
     lB = nextSec ? card(`#/reference/${nextSec[0]}`, 'Up next', nextSec[1], SEC_DESC[nextSec[0]], true) : card('#/reference/cheatsheet', 'All done', 'Cheat Sheet', SEC_DESC.cheatsheet, true);
   }
   const learn = `${head('book', 'Learn', '#/reference', seen.length ? [doneL.length / LESSONS.length, `${doneL.length} of ${LESSONS.length} lessons done`] : null)}

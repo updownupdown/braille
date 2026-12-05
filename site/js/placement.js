@@ -1,7 +1,7 @@
 // Practice > Placement check (#/practice/place): a few questions from each group of the course, in teaching order,
 // for people who already know some braille. Groups you get all right are marked known, so Auto (and the Known
 // counts) start where you are instead of at a. It stops after two groups in a row go badly.
-import { $, $$, cellHTML, esc, icon, mastery, setSub, setTitle, shuffle, store, view, sheet } from './core.js';
+import { $, $$, cellHTML, esc, icon, mastery, overlayOpen, setSub, setTitle, shuffle, store, view } from './core.js';
 import { announce, feedback, haptic, cellsLabel, say, refocus, nativeKey } from './a11y.js';
 import { autoCourse, autoState, autoSave, guessOptions } from './practice.js';
 import { logDay } from './home.js';
@@ -64,7 +64,7 @@ export function placementView() {
       if (btn) { btn.classList.add(ok ? 'right' : 'wrong'); stage.classList.remove('glow-good', 'glow-bad'); void stage.offsetWidth; stage.classList.add(ok ? 'glow-good' : 'glow-bad'); feedback(ok); }
       if (!ok) { const r = $$('.choice', stage).find((b) => b.dataset.k === item.key); if (r) r.classList.add('reveal'); }
       if (ok) { right++; learning.push(item); }
-      setTimeout(() => {
+      tid = setTimeout(() => {
         if (!stage.isConnected) return;
         if (++qi < qs.length) return ask();
         // The whole group is known when every sampled sign was right.
@@ -78,9 +78,24 @@ export function placementView() {
       if (e.target.closest('#plSkip')) answer(false, null);
       if (e.target.closest('#plStop')) finish();
     };
-    keyFn = (e) => { const btns = $$('.choice', stage); if (/^[1-4]$/.test(e.key) && !opts.some((o) => /^[0-9]$/.test(o.answer))) answer(btns[Number(e.key) - 1].dataset.k === item.key, btns[Number(e.key) - 1]); };
+    keyFn = (e) => {
+      const btns = $$('.choice', stage);
+      if (opts.some((o) => /^[0-9]$/.test(o.answer))) {
+        if (/^[0-9]$/.test(e.key)) {
+          const o = opts.find((x) => x.answer === e.key);
+          const b = o && btns.find((x) => x.dataset.k === o.key);
+          if (b) answer(b.dataset.k === item.key, b);
+        }
+        return;
+      }
+      if (/^[1-4]$/.test(e.key)) {
+        const b = btns[Number(e.key) - 1];
+        if (b) answer(b.dataset.k === item.key, b);
+      }
+    };
   }
   function finish() {
+    clearTimeout(tid);
     keyFn = null; haptic('done');
     const knownSet = new Set(known.map((x) => x.key));
     const learn = learning.filter((x) => !knownSet.has(x.key));
@@ -95,9 +110,9 @@ export function placementView() {
     refocus(stage, $('.pl-big', stage));
     announce(`${known.length} signs marked known. ${passed.length ? 'You know ' + passed.join(', ') : ''}`);
   }
-  let keyFn = null;
-  const onKey = (e) => { if (e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey || !sheet.hidden || nativeKey(e)) return; if (keyFn) keyFn(e); };
+  let keyFn = null, tid = 0;
+  const onKey = (e) => { if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey || overlayOpen() || nativeKey(e)) return; if (keyFn) keyFn(e); };
   document.addEventListener('keydown', onKey);
   intro();
-  return () => document.removeEventListener('keydown', onKey);
+  return () => { clearTimeout(tid); document.removeEventListener('keydown', onKey); };
 }

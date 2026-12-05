@@ -2,12 +2,14 @@
 import { LETTERS, IND, translate, toCells, toDots, unicodeOf } from './braille.js';
 import { wrongWays } from './rules.js';
 import { WORDS } from './data.js';
-import { activeNow } from './clock.js';
+import { activeNow, pauseClock, resumeClock } from './clock.js';
 import { chord } from './sixkey.js';
 import { gameStore } from './storage.js';
 import { SIGNS, PHRASES } from './phrases.js';
 import { COMMON_WORDS } from './wordlist.js';
 import { announce, feedback, haptic, cellsLabel, say, reducedMotion, nativeKey, refocus } from './a11y.js';
+import { overlayOpen } from './core.js';
+import { checkMilestones } from './milestones.js';
 // Game content (trivia, riddles, word lists, Secret Agent cases) is about 110 KB, so it loads the first time a game
 // opens instead of with the app. loadGameData() is safe to call again; gameDataReady() says whether it's in.
 let TRIVIA, RIDDLES, RIDDLE_CLASH, WORDLE, ANAGRAM_WORDS, SNOWMAN_WORDS, CASES, dataP = null;
@@ -61,17 +63,17 @@ const fromDotsLocal = (d) => String.fromCharCode(0x2800 + [...d].reduce((m, n) =
 const glow = (el, ok, extra = '') => { el.classList.remove('glow-good', 'glow-bad'); void el.offsetWidth; el.classList.add(ok ? 'glow-good' : 'glow-bad'); feedback(ok, extra); };
 // A prompt made of cells: screen readers hear the dots (never the answer).
 const cellsAria = (cells, what = 'Braille') => `role="img" aria-label="${what}: ${esc(cellsLabel(cells))}"`;
-const best = (k, v) => { const b = store.get('best.' + k, null); if (v != null && (b == null || v > b)) { store.set('best.' + k, v); return v; } return b; };
-const bestLow = (k, v) => { const b = store.get('best.' + k, null); if (v != null && (b == null || v < b)) { store.set('best.' + k, v); return v; } return b; };
+const best = (k, v) => { const b = store.get('best.' + k, null); if (v != null && (b == null || v > b)) { store.set('best.' + k, v); checkMilestones(); return v; } return b; };
+const bestLow = (k, v) => { const b = store.get('best.' + k, null); if (v != null && (b == null || v < b)) { store.set('best.' + k, v); checkMilestones(); return v; } return b; };
 // Keyboard listener that ignores typing in inputs and open dialogs.
 // With six-key input on (Settings), F D S J K L chords arrive as the letter they spell, so every game takes braille typing.
 function keys(fn) {
-  const skip = (e) => e.metaKey || e.ctrlKey || e.altKey || e.target.tagName === 'INPUT' || !document.getElementById('sheet').hidden || nativeKey(e);
+  const skip = (e) => e.metaKey || e.ctrlKey || e.altKey || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || overlayOpen() || nativeKey(e);
   const six = chord((dots, cell, letter) => { if (letter) fn({ key: letter, preventDefault() {}, target: document.body }); });
   const h = (e) => { if (skip(e)) return; if (six && six.down(e)) return; fn(e); };
   const u = (e) => { if (!skip(e) && six) six.up(e); };
   document.addEventListener('keydown', h); document.addEventListener('keyup', u);
-  return () => { document.removeEventListener('keydown', h); document.removeEventListener('keyup', u); };
+  return () => { six.off(); document.removeEventListener('keydown', h); document.removeEventListener('keyup', u); };
 }
 const LV3 = [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']];
 // Trivia and Riddles: the questions have no difficulty of their own, so the only choice is the braille grade.
@@ -180,10 +182,11 @@ function chunt(el, level) {
   el.innerHTML = `${statBar('', '<span class="lives" id="lives"></span>', scoreBest('chunt.' + level))}
     <div class="card g-card chunt" id="card"><p class="ch-q" id="q"></p><div class="ch-word" id="word" role="group"></div><p class="ch-left" id="left" aria-live="polite"></p></div>`;
   const card = $('#card', el), box = $('#word', el);
-  let sc = 0, n = 0, lives = 3, list = [], found = new Set(), busy = false, word = '';
+  let sc = 0, n = 0, lives = 3, list = [], found = new Set(), busy = false, word = '', tid = 0;
   const total = () => list.filter((c) => c.kind === 'contraction' && c.idx === 0).length;
   const left = () => { const n = total() - found.size; $('#left', el).textContent = n ? `${n} to find` : ''; };
   function round() {
+    clearTimeout(tid);
     busy = false; found = new Set(); card.classList.remove('glow-good', 'glow-bad');
     $('.g-bar .l', el).innerHTML = `Word <b>${++n}</b>`;
     word = pick(pool);
@@ -208,7 +211,7 @@ function chunt(el, level) {
       left();
       if (found.size === total()) {
         busy = true; sc++; $('#sc', el).textContent = sc; best('chunt.' + level, sc); $('#best', el).textContent = best('chunt.' + level);
-        reveal(); glow(card, true, `${word}`); setTimeout(round, 1400);
+        reveal(); glow(card, true, `${word}`); tid = setTimeout(round, 1400);
       } else announce(`Found ${list.find((y) => y.g === c.g && y.idx === 0).print}`);
       return;
     }
@@ -216,7 +219,7 @@ function chunt(el, level) {
     glow(card, false, `That is the letter ${c.print}`);
     if (!lives) {
       busy = true; reveal();
-      setTimeout(() => {
+      tid = setTimeout(() => {
         $('#q', el).innerHTML = `<b class="g-big">${sc}</b> found`; $('#left', el).textContent = '';
         box.innerHTML = '<button class="btn primary" id="again">Play again</button>';
         haptic('done'); announce(`Game over. ${sc} words.`);
@@ -226,7 +229,7 @@ function chunt(el, level) {
   };
   $('#lives', el).innerHTML = livesHTML(lives);
   round();
-  return () => {};
+  return () => clearTimeout(tid);
 }
 
 // ---------- Proofreader ----------
@@ -320,7 +323,7 @@ function signhunt(el, level) {
   el.innerHTML = `${statBar('', '<span class="lives" id="lives"></span>', scoreBest('hunt.' + level))}
     <div class="card g-card hunt" id="card"><p class="hunt-q" id="q"></p><div class="plate hunt-plate" id="plate"></div></div>`;
   const card = $('#card', el);
-  let sc = 0, n = 0, lives = 3, target = null, busy = false;
+  let sc = 0, n = 0, lives = 3, target = null, busy = false, tid = 0;
   const cap = (t) => t.replace(/\b[a-z]/g, (c) => c.toUpperCase());
   // Hard: lines that start alike (same first letter or a shared word) so the first cell is not enough.
   function lines() {
@@ -334,6 +337,7 @@ function signhunt(el, level) {
     return [t, ls];
   }
   function round() {
+    clearTimeout(tid);
     busy = false; card.classList.remove('glow-good', 'glow-bad');
     $('.g-bar .l', el).innerHTML = `Sign <b>${++n}</b>`;
     const [t, ls] = lines(); target = t;
@@ -354,11 +358,11 @@ function signhunt(el, level) {
     const b = e.target.closest('.hunt-line'); if (!b || busy) return;
     const ok = b.dataset.t === target;
     glow(card, ok); b.classList.add(ok ? 'right' : 'wrong'); b.disabled = true;
-    if (ok) { busy = true; lock(); sc++; $('#sc', el).textContent = sc; best('hunt.' + level, sc); $('#best', el).textContent = best('hunt.' + level); setTimeout(round, 700); return; }
+    if (ok) { busy = true; lock(); sc++; $('#sc', el).textContent = sc; best('hunt.' + level, sc); $('#best', el).textContent = best('hunt.' + level); tid = setTimeout(round, 700); return; }
     lives--; $('#lives', el).innerHTML = livesHTML(lives);
     if (!lives) {
       busy = true; lock(); $$('.hunt-line', el).forEach((x) => { if (x.dataset.t === target) x.classList.add('right'); });
-      setTimeout(() => {
+      tid = setTimeout(() => {
         $('#q', el).innerHTML = `<b class="g-big">${sc}</b> found`;
         haptic('done'); $('#plate', el).innerHTML = '<button class="btn primary" id="again">Play again</button>';
         $('#again', el).onclick = () => { sc = 0; n = 0; lives = 3; $('#sc', el).textContent = 0; $('#lives', el).innerHTML = livesHTML(lives); round(); };
@@ -367,7 +371,7 @@ function signhunt(el, level) {
   };
   $('#lives', el).innerHTML = livesHTML(lives);
   round();
-  return () => {};
+  return () => clearTimeout(tid);
 }
 
 // ---------- Wordle ----------
@@ -472,16 +476,17 @@ function quiz(el, level, { next, choices = 4, onAnswer = null }) {
     <div class="card g-card quiz" id="card"></div><div class="q-next"><button class="btn primary" id="nextBtn" hidden>Next</button></div>`;
   const q$ = (sel) => $(sel, el);
   const card = $('#card', el);
-  let n = 0, sc = 0, item, answered;
+  let n = 0, sc = 0, item, answered, ended = false;
   function show() {
-    item = next(); answered = false;
+    item = next(); answered = false; ended = false;
     const opts = shuffle([item.a, ...item.w.slice(0, choices - 1)]);
     card.classList.remove('glow-good', 'glow-bad');
-    card.innerHTML = `<p class="quiz-q">${esc(item.q)}</p><div class="quiz-opts">${opts.map((o) => `<button class="quiz-opt" data-o="${esc(o)}">${line(o, { grade })}<span class="quiz-print">${esc(o)}</span></button>`).join('')}</div>`;
+    card.innerHTML = `<p class="quiz-q" tabindex="-1">${esc(item.q)}</p><div class="quiz-opts">${opts.map((o) => `<button class="quiz-opt" data-o="${esc(o)}">${line(o, { grade })}<span class="quiz-print">${esc(o)}</span></button>`).join('')}</div>`;
     q$('#qn').textContent = n + 1; $('#nextBtn', el).hidden = true;
+    refocus(card, $('.quiz-q', card));
   }
-  card.onclick = (e) => {
-    const b = e.target.closest('.quiz-opt'); if (!b || answered) return;
+  const pickOpt = (b) => {
+    if (!b || answered) return;
     answered = true;
     const ok = b.dataset.o === item.a;
     if (onAnswer) onAnswer(item, ok);
@@ -493,17 +498,30 @@ function quiz(el, level, { next, choices = 4, onAnswer = null }) {
     $('#nextBtn', el).hidden = false;
     $('#nextBtn', el).textContent = n === 9 ? 'See score' : 'Next';
   };
-  $('#nextBtn', el).onclick = () => {
+  card.onclick = (e) => pickOpt(e.target.closest('.quiz-opt'));
+  const advance = () => {
     n++;
     if (n < 10) { card.classList.remove('revealed'); show(); return; }
+    ended = true;
     const b = best('quiz.' + (el.dataset.k || '') + level, sc);
     card.classList.remove('revealed', 'glow-good', 'glow-bad'); haptic('done');
-    card.innerHTML = `<div class="g-end"><b>${sc} / 10</b><span>Best ${b}</span><button class="btn primary" id="again">Play again</button></div>`;
+    card.innerHTML = `<div class="g-end" tabindex="-1"><b>${sc} / 10</b><span>Best ${b}</span><button class="btn primary" id="again">Play again</button></div>`;
     $('#nextBtn', el).hidden = true;
     $('#again', el).onclick = () => { n = 0; sc = 0; q$('#sc').textContent = 0; show(); };
+    refocus(card, $('.g-end', card));
   };
+  $('#nextBtn', el).onclick = advance;
+  const off = keys((e) => {
+    if (ended) { if (e.key === 'Enter') { e.preventDefault(); $('#again', el)?.click(); } return; }
+    if (!answered && /^[1-4]$/.test(e.key)) {
+      const b = $$('.quiz-opt', card)[Number(e.key) - 1];
+      if (b) { e.preventDefault(); pickOpt(b); }
+    } else if (answered && (e.key === 'Enter' || e.key === 'ArrowRight')) {
+      e.preventDefault(); advance();
+    }
+  });
   show();
-  return () => {};
+  return off;
 }
 function trivia(el, level, ctx) {
   const topics = Object.keys(TRIVIA);
@@ -518,13 +536,15 @@ function trivia(el, level, ctx) {
     const [q, a, ...w] = l.split('|');
     return { q, a, w };
   };
+  let stop = null;
   const run = () => {
+    if (stop) stop();
     el.dataset.k = 'trivia';
-    const stop = quiz(el, level, { next });
+    stop = quiz(el, level, { next });
     ctx.dropdown($('#qslot', el), { label: 'Topic', options: ['All', ...topics].map((t) => ({ value: t, label: t === 'All' ? 'All topics' : t, hint: t === 'All' ? topics.reduce((n, k) => n + TRIVIA[k].length, 0) + ' questions' : TRIVIA[t].length + ' questions' })), value: topic, onChange: (v) => { topic = v; store.set('topic', v); seen.clear(); run(); } });
-    return stop;
   };
-  return run();
+  run();
+  return () => { if (stop) stop(); };
 }
 function riddles(el, level, ctx) {
   const items = RIDDLES.map((r) => r.split('|'));
@@ -554,15 +574,32 @@ function riddles(el, level, ctx) {
 function rain(el, level) {
   const cfg = { easy: { pool: AJ, v: 26, every: 2200, words: 6 }, medium: { pool: AZ, v: 34, every: 1800, words: 4 }, hard: { pool: AZ, v: 44, every: 1400, words: 2 } }[level];
   const shortWords = WORDS.filter((w) => w.length <= 5);
-  el.innerHTML = `${statBar('Level <b id="lv">1</b>', '<span class="lives" id="lives"></span>', scoreBest('rain.' + level))}
+  el.innerHTML = `${statBar('Level <b id="lv">1</b>', '<span class="lives" id="lives"></span>', scoreBest('rain.' + level) + ' <button type="button" class="btn small-btn g-pause" id="pauseBtn" hidden>Pause</button>')}
     <div class="rain-field card" id="field"><div class="g-overlay" id="ov"><button class="btn primary" id="go">Start</button><small>Type each letter before it lands.</small></div></div>
     <div id="kb"></div>`;
-  const field = $('#field', el);
+  const field = $('#field', el), pauseBtn = $('#pauseBtn', el);
   field.insertAdjacentHTML('beforeend', '<div class="rain-typed" id="typed" aria-live="polite"></div>');
   const inp = letterPad({ display: $('#typed', el), mount: $('#kb', el), onInput: () => check() });
-  let items = [], raf = 0, last = 0, spawnT = 0, sc = 0, lives = 3, lv = 1, running = false;
+  let items = [], raf = 0, last = 0, spawnT = 0, sc = 0, lives = 3, lv = 1, running = false, paused = false;
   const H = () => field.clientHeight;
   const setLives = () => { $('#lives', el).innerHTML = livesHTML(Math.max(0, lives)); };
+  function setPaused(on) {
+    if (!running) return;
+    paused = on;
+    pauseBtn.textContent = on ? 'Resume' : 'Pause';
+    inp.disabled = on;
+    const ov = $('#ov', el);
+    if (on) {
+      pauseClock('game');
+      ov.hidden = false;
+      ov.innerHTML = `<b class="g-big">Paused</b><button class="btn primary" id="resume">Resume</button>`;
+      $('#resume', el).onclick = () => setPaused(false);
+    } else {
+      resumeClock('game');
+      ov.hidden = true;
+      last = activeNow();
+    }
+  }
   function spawn() {
     const word = lv >= cfg.words && Math.random() < 0.5;
     const text = word ? pick(shortWords) : pick([...cfg.pool]);
@@ -571,13 +608,15 @@ function rain(el, level) {
     d.innerHTML = line(text);
     say(cellsLabel(toCells(translate(text, 'en', 1)).map((c) => c.cell).join('')));
     field.appendChild(d);
-    const x = 6 + Math.random() * 70;
-    d.style.left = x + '%';
+    const pad = 10, maxX = Math.max(pad, field.clientWidth - d.offsetWidth - pad);
+    d.style.left = Math.round(pad + Math.random() * Math.max(0, maxX - pad)) + 'px';
     items.push({ d, text, y: -50 });
   }
-  function tick(t) {
+  function tick() {
     if (!running) return;
-    const dt = Math.min(60, t - (last || t)) / 1000; last = t;
+    const now = activeNow();
+    if (paused || overlayOpen()) { last = now; raf = requestAnimationFrame(tick); return; }
+    const dt = Math.min(60, Math.max(0, now - (last || now))) / 1000; last = now;
     spawnT -= dt * 1000;
     if (spawnT <= 0) { spawn(); spawnT = Math.max(650, cfg.every - lv * 120); }
     const v = cfg.v + lv * 7;
@@ -591,7 +630,7 @@ function rain(el, level) {
     raf = requestAnimationFrame(tick);
   }
   function over() {
-    running = false; cancelAnimationFrame(raf);
+    running = false; paused = false; resumeClock('game'); inp.disabled = false; pauseBtn.hidden = true; cancelAnimationFrame(raf);
     items.forEach((i) => i.d.remove()); items = [];
     const b = best('rain.' + level, sc); $('#best', el).textContent = b;
     const ov = $('#ov', el); ov.hidden = false; haptic('done');
@@ -599,12 +638,13 @@ function rain(el, level) {
     $('#go', el).onclick = go;
   }
   function go() {
-    sc = 0; lives = 3; lv = 1; last = 0; spawnT = 300; setLives();
+    sc = 0; lives = 3; lv = 1; paused = false; resumeClock('game'); last = activeNow(); spawnT = 300; setLives();
     $('#sc', el).textContent = 0; $('#lv', el).textContent = 1; $('#ov', el).hidden = true;
+    pauseBtn.hidden = false; pauseBtn.textContent = 'Pause'; inp.disabled = false;
     running = true; inp.value = ''; raf = requestAnimationFrame(tick);
   }
   const check = () => {
-    const v = inp.value.trim().toLowerCase(); if (!v || !running) return;
+    const v = inp.value.trim().toLowerCase(); if (!v || !running || paused) return;
     const hits = items.filter((i) => i.text === v).sort((a, b) => b.y - a.y);
     if (hits.length) {
       const it = hits[0]; it.d.classList.add('pop'); setTimeout(() => it.d.remove(), 180);
@@ -613,8 +653,9 @@ function rain(el, level) {
       if (sc % 10 === 0) { lv++; $('#lv', el).textContent = lv; }
     } else if (!items.some((i) => i.text.startsWith(v))) { inp.value = ''; glow(field, false); }
   };
+  pauseBtn.onclick = () => setPaused(!paused);
   $('#go', el).onclick = go; setLives();
-  return () => { running = false; cancelAnimationFrame(raf); inp.off(); };
+  return () => { running = false; resumeClock('game'); cancelAnimationFrame(raf); inp.off(); };
 }
 
 // ---------- Time Attack ----------
@@ -622,13 +663,25 @@ function timeAttack(el, level) {
   const pool = level === 'easy' ? [...AJ] : level === 'medium' ? [...AZ] : [...AZ, ...'0123456789'];
   const cellsOf = (x) => (/\d/.test(x) ? IND.number + LETTERS['jabcdefghi'[Number(x)]] : LETTERS[x]);
   const incl = { easy: 'the letters a to j.', medium: 'all 26 letters.', hard: 'all 26 letters and the digits 0 to 9, each with the number sign.' }[level];
-  el.innerHTML = `${statBar('', timerBar(60), scoreBest('time.' + level))}
+  el.innerHTML = `${statBar('<button type="button" class="btn small-btn g-pause" id="pauseBtn" hidden>Pause</button>', timerBar(60), scoreBest('time.' + level))}
     <div class="card g-card ta" id="card"><button class="btn g-corner" id="skip" hidden>Skip</button><div class="g-overlay" id="ov">${startScreen('Type what each braille cell says, as fast as you can. You have 60 seconds.', incl)}</div><div class="prompt-cells" id="cells"></div></div>
     <div id="kb"></div>`;
-  const card = $('#card', el);
+  const card = $('#card', el), pauseBtn = $('#pauseBtn', el);
   const inp = letterPad({ mount: $('#kb', el), digits: level === 'hard', only: level === 'easy' ? AJ : null, onInput: () => check() });
-  let cur, sc = 0, end = 0, raf = 0, running = false;
+  let cur, sc = 0, end = 0, raf = 0, running = false, paused = false;
   const nextItem = () => { let x; do { x = pick(pool); } while (x === cur && pool.length > 1); cur = x; const cs = $('#cells', el); cs.innerHTML = [...cellsOf(x)].map((c) => cell(c)).join(''); cs.setAttribute('role', 'img'); cs.setAttribute('aria-label', cellsLabel(cellsOf(x))); say(cellsLabel(cellsOf(x))); };
+  function setPaused(on) {
+    if (!running) return;
+    paused = on; pauseBtn.textContent = on ? 'Resume' : 'Pause'; inp.disabled = on;
+    $('#cells', el).hidden = on; $('#skip', el).hidden = on;
+    const ov = $('#ov', el);
+    if (on) {
+      pauseClock('game');
+      ov.hidden = false;
+      ov.innerHTML = `<b class="g-big">Paused</b><button class="btn primary" id="resume">Resume</button>`;
+      $('#resume', el).onclick = () => setPaused(false);
+    } else { resumeClock('game'); ov.hidden = true; }
+  }
   function tick() {
     const left = Math.max(0, end - activeNow());
     setTimer(el, left / 60000, Math.ceil(left / 1000));
@@ -636,22 +689,29 @@ function timeAttack(el, level) {
     raf = requestAnimationFrame(tick);
   }
   function over() {
-    running = false; cancelAnimationFrame(raf); $('#cells', el).innerHTML = ''; $('#skip', el).hidden = true;
+    running = false; paused = false; resumeClock('game'); inp.disabled = false; pauseBtn.hidden = true;
+    cancelAnimationFrame(raf); $('#cells', el).innerHTML = ''; $('#cells', el).hidden = false; $('#skip', el).hidden = true;
     const b = best('time.' + level, sc); $('#best', el).textContent = b;
     const ov = $('#ov', el); ov.hidden = false; haptic('done');
     ov.innerHTML = `<b class="g-big">${sc}</b><small>Best ${b}</small><button class="btn primary" id="go">Play again</button>`;
     $('#go', el).onclick = go;
   }
-  function go() { sc = 0; $('#sc', el).textContent = 0; $('#ov', el).hidden = true; $('#skip', el).hidden = false; running = true; end = activeNow() + 60000; inp.value = ''; nextItem(); raf = requestAnimationFrame(tick); }
+  function go() {
+    sc = 0; paused = false; resumeClock('game'); inp.disabled = false;
+    $('#sc', el).textContent = 0; $('#ov', el).hidden = true; $('#cells', el).hidden = false; $('#skip', el).hidden = false;
+    pauseBtn.hidden = false; pauseBtn.textContent = 'Pause';
+    running = true; end = activeNow() + 60000; inp.value = ''; nextItem(); raf = requestAnimationFrame(tick);
+  }
   const check = () => {
-    if (!running) return;
+    if (!running || paused) return;
     const v = inp.value.trim().toLowerCase(); if (!v) return;
     inp.value = '';
     if (v === cur) { sc++; $('#sc', el).textContent = sc; glow(card, true); nextItem(); } else glow(card, false);
   };
-  $('#skip', el).onclick = () => { if (running) nextItem(); };
+  pauseBtn.onclick = () => setPaused(!paused);
+  $('#skip', el).onclick = () => { if (running && !paused) nextItem(); };
   $('#go', el).onclick = go;
-  return () => { running = false; cancelAnimationFrame(raf); inp.off(); };
+  return () => { running = false; resumeClock('game'); cancelAnimationFrame(raf); inp.off(); };
 }
 
 // Eased horizontal scroll over a set time (the browser's smooth scroll is too quick to follow).
@@ -900,10 +960,22 @@ function mirror(el, level) {
   const HARD = [...'defhijrwstnzkoumxy', ...Object.keys(SIGN)];
   const cellFor = (x) => (SIGN[x] ? fromDotsLocal(SIGN[x]) : LETTERS[x]);
   const near = (a, b) => { const A = new Set(toDots(cellFor(a))), B = toDots(cellFor(b)); const same = B.filter((d) => A.has(d)).length; return same - Math.abs(A.size - B.length); };
-  el.innerHTML = `${statBar('', timerBar(30), scoreBest('mirror.' + level))}
-    <div class="card g-card mm" id="card"><div class="g-overlay" id="ov">${startScreen('Pick the letter each cell shows. Take your time on each one; you have 30 seconds in all.', cfg.incl)}</div><div class="prompt-cells" id="cells"></div><div class="choices" id="opts"></div></div>`;
-  const card = $('#card', el);
-  let target, sc = 0, end = 0, raf = 0, running = false;
+  el.innerHTML = `${statBar('<button type="button" class="btn small-btn g-pause" id="pauseBtn" hidden>Pause</button>', timerBar(30), scoreBest('mirror.' + level))}
+    <div class="card g-card mm" id="card"><div class="g-overlay" id="ov">${startScreen('Pick the letter each cell shows. Take your time on each one; you have 30 seconds in all.', cfg.incl)}</div><div class="prompt-cells" id="cells" tabindex="-1"></div><div class="choices" id="opts"></div></div>`;
+  const card = $('#card', el), pauseBtn = $('#pauseBtn', el);
+  let target, sc = 0, end = 0, raf = 0, running = false, paused = false;
+  function setPaused(on) {
+    if (!running) return;
+    paused = on; pauseBtn.textContent = on ? 'Resume' : 'Pause';
+    $('#cells', el).hidden = on; $('#opts', el).hidden = on;
+    const ov = $('#ov', el);
+    if (on) {
+      pauseClock('game');
+      ov.hidden = false;
+      ov.innerHTML = `<b class="g-big">Paused</b><button class="btn primary" id="resume">Resume</button>`;
+      $('#resume', el).onclick = () => setPaused(false);
+    } else { resumeClock('game'); ov.hidden = true; }
+  }
   function next() {
     let opts;
     if (cfg.groups) opts = pick(cfg.groups);
@@ -911,6 +983,7 @@ function mirror(el, level) {
     target = pick(opts);
     $('#cells', el).innerHTML = cell(cellFor(target)); $('#cells', el).setAttribute('role', 'img'); $('#cells', el).setAttribute('aria-label', cellsLabel(cellFor(target))); say(cellsLabel(cellFor(target)));
     $('#opts', el).innerHTML = shuffle(opts).map((o) => `<button class="choice" data-o="${o}">${o}</button>`).join('');
+    refocus(card, $('#cells', el));
   }
   function answer(ok) {
     if (ok) sc++;
@@ -924,17 +997,32 @@ function mirror(el, level) {
     raf = requestAnimationFrame(tick);
   }
   function over() {
-    running = false; cancelAnimationFrame(raf); $('#cells', el).innerHTML = ''; $('#opts', el).innerHTML = '';
+    running = false; paused = false; resumeClock('game'); pauseBtn.hidden = true;
+    cancelAnimationFrame(raf); $('#cells', el).innerHTML = ''; $('#opts', el).innerHTML = ''; $('#cells', el).hidden = false; $('#opts', el).hidden = false;
     const b = best('mirror.' + level, sc); $('#best', el).textContent = b;
     const ov = $('#ov', el); ov.hidden = false; haptic('done');
     ov.innerHTML = `<b class="g-big">${sc}</b><small>Best ${b}</small><button class="btn primary" id="go">Play again</button>`;
     $('#go', el).onclick = go;
   }
-  function go() { sc = 0; $('#sc', el).textContent = 0; $('#ov', el).hidden = true; running = true; end = activeNow() + 30000; next(); raf = requestAnimationFrame(tick); }
-  $('#opts', el).onclick = (e) => { const b = e.target.closest('[data-o]'); if (b && running) answer(b.dataset.o === target); };
-  const off = keys((e) => { if (!running) return; const k = e.key.toLowerCase(); if (/^[a-z]$/.test(k) && $(`[data-o="${k}"]`, el)) answer(k === target); });
+  function go() {
+    sc = 0; paused = false; resumeClock('game');
+    $('#sc', el).textContent = 0; $('#ov', el).hidden = true; $('#cells', el).hidden = false; $('#opts', el).hidden = false;
+    pauseBtn.hidden = false; pauseBtn.textContent = 'Pause';
+    running = true; end = activeNow() + 30000; next(); raf = requestAnimationFrame(tick);
+  }
+  pauseBtn.onclick = () => setPaused(!paused);
+  $('#opts', el).onclick = (e) => { const b = e.target.closest('[data-o]'); if (b && running && !paused) answer(b.dataset.o === target); };
+  const off = keys((e) => {
+    if (!running || paused) return;
+    if (/^[1-4]$/.test(e.key)) {
+      const b = $$('[data-o]', el)[Number(e.key) - 1];
+      if (b) { e.preventDefault(); answer(b.dataset.o === target); }
+      return;
+    }
+    const k = e.key.toLowerCase(); if (/^[a-z]$/.test(k) && $(`[data-o="${k}"]`, el)) answer(k === target);
+  });
   $('#go', el).onclick = go;
-  return () => { running = false; cancelAnimationFrame(raf); off(); };
+  return () => { running = false; resumeClock('game'); cancelAnimationFrame(raf); off(); };
 }
 
 // ---------- Maze ----------
@@ -952,13 +1040,23 @@ function maze(el, level) {
     <div class="card g-card mz-card" id="card"><div class="mz-target">Spell: <b id="target"></b></div><div class="mz-grid" id="grid" style="--n:${N}"></div></div>
 `;
   const grid = $('#grid', el), card = $('#card', el);
-  let word, target, chunks, cells, pos, step, lives, done, won;
-  function makePath(len) {
+  let word, target, chunks, cells, route, pos, step, lives, done, won;
+  function makePath(tCells) {
+    const len = tCells.length;
     for (let tries = 0; tries < 300; tries++) {
       const path = [[0, 0]], seen = new Set(['0,0']);
       while (path.length < len + 1) {
-        const [r, c] = path[path.length - 1];
-        const nb = shuffle([[r + 1, c], [r - 1, c], [r, c + 1], [r, c - 1]]).filter(([a, b]) => a >= 0 && b >= 0 && a < N && b < N && !seen.has(a + ',' + b));
+        const k = path.length - 1; // index into tCells for the square we are placing
+        const [r, c] = path[k];
+        const nb = shuffle([[r + 1, c], [r - 1, c], [r, c + 1], [r, c - 1]]).filter(([a, b]) => {
+          if (a < 0 || b < 0 || a >= N || b >= N || seen.has(a + ',' + b)) return false;
+          // Never place a repeated cell adjacent to an earlier square whose next step wants the same cell (avoids dead-end ambiguity).
+          for (let p = 0; p < k; p++) {
+            const [pr, pc] = path[p];
+            if (Math.abs(pr - a) + Math.abs(pc - b) === 1 && tCells[p] === tCells[k]) return false;
+          }
+          return true;
+        });
         if (!nb.length) break;
         path.push(nb[0]); seen.add(nb[0].join(','));
       }
@@ -977,8 +1075,9 @@ function maze(el, level) {
       // Print pieces of the word and the last cell each one needs (contractions can take two cells).
       chunks = [];
       tc.forEach((c, i) => { if (c.idx === 0 || !chunks.length) chunks.push({ t: c.print || '', end: i }); else chunks[chunks.length - 1].end = i; });
-      path = target.length <= N * N - 1 ? makePath(target.length) : null;
+      path = target.length <= N * N - 1 ? makePath(target) : null;
     } while (!path);
+    route = path;
     const filler = (level === 'hard' ? FILLER_CELLS() : Object.values(LETTERS)).filter((c) => !target.includes(c));
     cells = Array.from({ length: N }, () => Array.from({ length: N }, () => pick(filler)));
     path.slice(1).forEach(([r, c], i) => { cells[r][c] = target[i]; });
@@ -1005,7 +1104,7 @@ function maze(el, level) {
     if (cells[r][c] === target[step] && grid.dataset['s' + r + '_' + c] !== 'walked') {
       grid.dataset['s' + r + '_' + c] = 'walked'; pos = [r, c]; step++;
       if (step === target.length) {
-        done = true; won = true; glow(card, true); const n = store.get('maze.' + level, 0) + 1; store.set('maze.' + level, n); $('#sc', el).textContent = n;
+        done = true; won = true; glow(card, true); const n = store.get('maze.' + level, 0) + 1; store.set('maze.' + level, n); checkMilestones(); $('#sc', el).textContent = n;
         // The New maze button fills up over three seconds, then a new maze starts.
         const nb = $('#new', el); nb.classList.remove('filling'); void nb.offsetWidth; nb.classList.add('filling');
         clearTimeout(auto); auto = setTimeout(start, 3000);
@@ -1016,14 +1115,11 @@ function maze(el, level) {
     }
     render();
   };
-  // Out of lives: reveal the route.
+  // Out of lives: reveal the true generated route.
   function reveal() {
-    let [r, c] = pos;
-    const seen = new Set();
-    for (let i = step; i < target.length; i++) {
-      const nb = [[r + 1, c], [r - 1, c], [r, c + 1], [r, c - 1]].find(([a, b]) => cells[a] && cells[a][b] === target[i] && !seen.has(a + ',' + b));
-      if (!nb) break;
-      [r, c] = nb; seen.add(r + ',' + c); grid.dataset['s' + r + '_' + c] = 'walked';
+    for (let i = 1; i < route.length; i++) {
+      const [r, c] = route[i];
+      grid.dataset['s' + r + '_' + c] = 'walked';
     }
   }
   $('#new', el).onclick = start;

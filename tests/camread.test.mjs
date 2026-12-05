@@ -125,3 +125,53 @@ test('reading a line is quick enough for a phone', () => {
   const ms = (performance.now() - t0) / 10;
   assert.ok(ms < 60, `${ms.toFixed(1)} ms a frame`); // about 10 ms on a laptop; phones are a few times slower
 });
+
+// Helper: render a synthetic embossed braille line (top-lit dipoles) with configurable cell pitch, margins,
+// contrast ramp (uneven lighting across the line), and noise.
+function synthLine(cellsStr, { w = 700, h = 150, dp = 18, C = 44, dx = 18, amp = 24, ramp = 1, noise = 1.5 } = {}) {
+  const data = new Uint8ClampedArray(w * h);
+  const chars = [...cellsStr];
+  const xStart = Math.round((w - chars.length * C) / 2);
+  const yStart = Math.round(h / 2 - dp);
+  const rad = dp * 0.28;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = 180 + (((x * 7919 + y * 104729) % 100) / 50 - 1) * noise;
+    for (let k = 0; k < chars.length; k++) {
+      const bits = chars[k].charCodeAt(0) - 0x2800;
+      if (!bits) continue;
+      const localAmp = amp * (1 + (ramp - 1) * (k / Math.max(1, chars.length - 1)));
+      for (let ci = 0; ci < 2; ci++) for (let ri = 0; ri < 3; ri++) {
+        if (!(bits >> (ri + 3 * ci) & 1)) continue;
+        const px = xStart + k * C + ci * dx, py = yStart + ri * dp;
+        const ddx = x - px, ddy = y - py;
+        if (ddx * ddx + ddy * ddy > rad * rad * 9) continue;
+        // Top-lit raised dot: bright upper lobe, dark lower lobe.
+        v += localAmp * (-ddy / rad) * Math.exp(-(ddx * ddx + ddy * ddy) / (2 * rad * rad));
+      }
+    }
+    data[y * w + x] = Math.max(0, Math.min(255, Math.round(v)));
+  }
+  return { w, h, data };
+}
+
+test('reads an unevenly lit line with a 2.5x contrast ramp across its width', () => {
+  const { w, h, data } = synthLine('⠓⠑⠇⠇⠕⠀⠺⠕⠗⠇⠙', { dp: 18, C: 45, dx: 18, amp: 14, ramp: 2.5, noise: 1 });
+  const r = readLine(data, w, h, { dp: h / 6, work: 22, warps: [0, -0.08, 0.08] });
+  assert.ok(r.ok, r.hint);
+  assert.equal(r.reading.text, 'hello world');
+});
+
+test('reads an isolated single-line wide-pitch sign with empty margins', () => {
+  // Simulates an ADA sign: 6 cells with wide cell pitch (C/dp = 2.8, C/dx = 2.8) and generous empty margins.
+  const { w, h, data } = synthLine('⠠⠠⠺⠕⠍⠢', { w: 720, h: 160, dp: 18, C: 50.4, dx: 18, amp: 24, noise: 1.5 });
+  const r = readLine(data, w, h, { dp: h / 6, work: 22, warps: [0, -0.08, 0.08] });
+  assert.ok(r.ok, `${r.hint} like=${r.q?.like}`);
+  assert.equal(r.reading.text, 'WOMEN');
+});
+
+test('rejects very low-contrast patterns even if noise aligns on a grid', () => {
+  const { w, h, data } = synthLine('⠓⠑⠇⠇⠕⠀⠺⠕⠗⠇⠙', { dp: 18, C: 44, dx: 18, amp: 2, noise: 6 });
+  const r = readLine(data, w, h, { dp: h / 6, work: 22, warps: [0, -0.08, 0.08] });
+  assert.equal(r.ok, false);
+});
+

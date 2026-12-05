@@ -73,9 +73,15 @@ export function snapshot() {
 }
 // Replaces everything saved on this device with the backup, then brings it up to date. Throws on a file that isn't a backup.
 export function restore(j) {
-  if (!j || j.app !== 'learn-braille' || !j.data || typeof j.data !== 'object') throw new Error('not a backup');
+  if (!j || j.app !== 'learn-braille' || !j.data || typeof j.data !== 'object' || Array.isArray(j.data)) throw new Error('not a backup');
+  const entries = Object.entries(j.data).filter(([k]) => k.startsWith(PREFIX));
+  if (!entries.length) throw new Error('not a backup');
+  for (const [, v] of entries) {
+    if (typeof v !== 'string') throw new Error('invalid backup value');
+    JSON.parse(v); // verify every value is valid JSON before wiping existing data
+  }
   clear('all');
-  Object.entries(j.data).forEach(([k, v]) => { if (k.startsWith(PREFIX) && typeof v === 'string') ls().setItem(k, v); });
+  entries.forEach(([k, v]) => ls().setItem(k, v));
   if (!(PREFIX + 'schema' in j.data)) store.set('schema', j.schema || 0);
   migrate();
 }

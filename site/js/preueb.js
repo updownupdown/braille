@@ -81,7 +81,7 @@ export const EX = {
   ],
   caps: [
     { p: 'ONE TWO THREE', e: '⠠⠠=^capitals ⠐⠕=one _ ⠠⠠=^capitals two _ ⠠⠠=^capitals ⠹=th ree', n: 'Each word gets its own double capital sign. There is no passage sign and no end sign.' },
-    { p: 'Stop (in italics)', e: '⠨=^italic ⠠=^capital ⠌=st op', u: '⠨⠆=^italic ⠠=^capital ⠌=st op', n: 'One italic sign before the word.', lou: 'Stop', loux: '⠨' },
+    { p: 'Stop (in italics)', e: '⠨=^italic ⠠=^capital ⠌=st op', u: '⠨⠂=^italic ⠠=^capital ⠌=st op', n: 'One italic sign before the word.', lou: 'Stop', loux: '⠨' },
     { p: 'read this book now (in italics)', e: '⠨⠨=^italics r ⠂=ea d _ ⠹=this _ book _ ⠨=^italic n ⠪=ow', u: '⠨⠶=^italics r ⠂=ea d _ ⠹=this _ book _ n ⠪=ow ⠨⠄=^end', n: 'Two italic signs start the passage; one more goes before its last word, not after it.', lou: 'read this book now', loux: 'passage' },
   ],
   sent: [

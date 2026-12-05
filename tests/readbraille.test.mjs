@@ -42,3 +42,20 @@ test('UEB comes first when both make sense', () => {
   const all = readBraille('⠶').map((r) => r.text);
   assert.ok(all.includes('(') && all.indexOf('(') > 0, 'pre-UEB parenthesis offered after "were"');
 });
+
+test('UEB Grade 1 indicators, decimals, fractions, passages, accents, and symbols read back', () => {
+  for (const [cells, text] of [
+    ['⠰⠦', '?'], ['⠰⠠⠃', 'B'], ['⠼⠉⠰⠁', '3a'], ['⠼⠁⠎⠞', '1st'], ['⠼⠉⠰⠉⠓', '3ch'],
+    ['⠼⠲⠑', '.5'], ['⠼⠁⠌⠃', '1/2'], ['⠠⠠⠉⠙⠠⠄⠎', 'CDs'], ['⠼⠃⠚⠘⠚⠠⠉', '20°C'],
+    ['⠉⠁⠋⠘⠌⠑', 'café'], ['⠋⠕⠕⠈⠁⠃⠁⠗', 'foo@bar'], ['⠠⠠⠠⠐⠕⠀⠞⠺⠕⠀⠹⠗⠑⠑⠠⠄', 'ONE TWO THREE'],
+  ]) {
+    const r = best(cells);
+    assert.equal(r.text, text, `${cells} -> ${r.text}`);
+    assert.equal(r.pre, false, `${cells} should be UEB`);
+  }
+  assert.equal(best('⠼⠨⠑').text, '.5');
+  assert.equal(best('⠼⠨⠑').pre, true);
+  assert.equal(best('⠯⠠⠮').text, 'and The');
+  assert.equal(best('⠯⠠⠮').pre, true);
+  assert.notEqual(best('⠁⠁').text, 'a a');
+});

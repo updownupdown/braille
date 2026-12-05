@@ -2,7 +2,7 @@
 // Frames are read straight from the video into a small canvas in memory and dropped; no photo is ever saved.
 import { LineTracker, mendWord, readLine } from './camread.js';
 import { readBraille } from './readbraille.js';
-import { $, esc, icon } from './core.js';
+import { $, $$, esc, icon, setOverlayInert } from './core.js';
 
 const WORK = 22; // pixels between dots that the reader works at
 const LIVE = { work: WORK, warps: [0, -0.08, 0.08] };
@@ -90,8 +90,10 @@ export function openCamera() {
         <button type="button" class="icon-btn cam-play" aria-label="Pause" title="Pause">${icon('pause', 26)}</button>
       </div>
     </div>`;
+  const opener = document.activeElement;
   document.body.appendChild(root);
   document.body.classList.add('cam-open');
+  setOverlayInert('camera', true);
   const video = $('.cam-video', root), marks = $('.cam-marks', root), band = $('.cam-band', root), wordsEl = $('.cam-words', root);
   const hintEl = $('.cam-hint', root), playBtn = $('.cam-play', root), paceBtn = $('.cam-pace', root);
   const work = document.createElement('canvas');
@@ -122,14 +124,26 @@ export function openCamera() {
     if (worker) worker.terminate();
     video.srcObject = null;
     root.remove(); document.body.classList.remove('cam-open');
+    setOverlayInert('camera', false);
     document.removeEventListener('keydown', onKey, true);
     document.removeEventListener('visibilitychange', onShow);
     window.removeEventListener('popstate', onBack);
     // Closed with X or Escape: take back the history entry the view added, so Back isn't needed twice.
     if (history.state?.cam) history.back();
     if (active === close) active = null;
+    if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
   }
-  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+    if (e.key === 'Tab') {
+      const f = $$('button:not([disabled]), input:not([disabled])', root).filter((x) => x.offsetParent !== null);
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (!root.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+  };
   document.addEventListener('keydown', onKey, true);
   // The phone's Back button closes the view (and stays in the app): the view adds a history entry of its own.
   const onBack = () => close();

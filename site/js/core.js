@@ -26,7 +26,9 @@ export const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i-
 export const pick = (a) => a[Math.floor(Math.random() * a.length)];
 // Screen-reader announcements, optional speech and sounds, cells described as dots: see a11y.js.
 export { announce, feedback, cellsLabel, cellLabel, reducedMotion, speak } from './a11y.js';
-import { speak, stopSpeech, tone, speechAvailable, haptic, hapticsAvailable } from './a11y.js';
+import { cellsLabel, speak, stopSpeech, tone, speechAvailable, haptic, hapticsAvailable } from './a11y.js';
+import { pauseClock, resumeClock } from './clock.js';
+import { resetChords } from './sixkey.js';
 // ---------- icons ----------
 export const P = {
   home: '<path d="M3 11 12 4l9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
@@ -91,7 +93,7 @@ export const icon = (n, size = 22) => `<svg class="ic" width="${size}" height="$
 // speech, sounds and haptics are accessibility aids, off unless turned on in Settings.
 // swSize: braille size, 'large' or 'real' (true size, in Guess, Type, Read and Translate). mmPx: screen pixels in a real
 // millimetre, set by holding a ruler to the on-screen one in Settings (0 = not set yet: a guess from the kind of device).
-export const DEFAULTS = { theme: 'auto', color: true, sixKey: false, dotFill: 'outline', swGrade: 1, swSize: 'large', mmPx: 0, speech: false, sounds: false, haptics: false };
+export const DEFAULTS = { theme: 'auto', color: true, sixKey: false, dotFill: 'outline', dotNums: false, swGrade: 1, swSize: 'large', mmPx: 0, speech: false, sounds: false, haptics: false };
 // A phone's CSS pixel is smaller than the nominal 1/96 inch, so CSS millimetres come out about 40% too small there.
 export const mmGuess = () => (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600 ? 6.3 : 96 / 25.4);
 // The on-screen ruler in Settings: centimetres with millimetre ticks along the top, inches in eighths along the bottom.
@@ -108,7 +110,7 @@ export function applySettings() {
   const r = document.documentElement;
   if (S.theme === 'auto') delete r.dataset.theme; else r.dataset.theme = S.theme;
   const b = document.body.classList;
-  b.toggle('s-color', S.color); b.toggle('s-dotfill', S.dotFill === 'fill'); b.toggle('s-sw-real', S.swSize === 'real');
+  b.toggle('s-color', S.color); b.toggle('s-dotfill', S.dotFill === 'fill'); b.toggle('s-dotnums', !!S.dotNums); b.toggle('s-sw-real', S.swSize === 'real');
   r.style.setProperty('--mm', (S.mmPx || mmGuess()) + 'px');
 }
 export function setS(k, v) { S[k] = v; store.set('settings', S); applySettings(); window.dispatchEvent(new CustomEvent('settings', { detail: k })); }
@@ -120,7 +122,8 @@ export function cellHTML(cell, cls = '', opts = {}) {
     const added = opts.added && opts.added.includes(d) && on.has(d) ? ' added' : '';
     dots += `<i class="${on.has(d) ? 'on' : ''}${added}" data-n="${d}"></i>`;
   }
-  return `<span class="cell ${cls}${opts.kind ? ' k-' + opts.kind : ''}" role="img" aria-label="${esc(dotsLabel(cell))}">${dots}</span>`;
+  const a11y = opts.aria === false ? 'aria-hidden="true"' : `role="img" aria-label="${esc(dotsLabel(cell))}"`;
+  return `<span class="cell ${cls}${opts.kind ? ' k-' + opts.kind : ''}" ${a11y}>${dots}</span>`;
 }
 export const cellsHTML = (str, cls = '') => [...str].map((c) => (c === ' ' || c === '⠀' ? '<span class="bw space"><span class="cell" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>' : cellHTML(c, cls))).join('');
 // How many cells one print label covers (a contraction like "ity" or "mother" takes two).
@@ -131,15 +134,19 @@ export function lineHTML(parts, { labels = true, cls = '' } = {}) {
   let out = '', word = '';
   const flush = () => { if (word) out += `<span class="bword">${word}</span>`; word = ''; };
   const list = toCells(parts);
+  const rawCells = [];
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
-    if (c.kind === 'newline') { flush(); out += '<span class="bw-break"></span>'; continue; }
-    if (c.kind === 'space') { word += '<span class="bw space"><span class="cell" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>'; flush(); continue; }
+    if (c.kind === 'newline') { flush(); out += '<span class="bw-break"></span>'; rawCells.push(' '); continue; }
+    if (c.kind === 'space') { word += '<span class="bw space"><span class="cell" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>'; flush(); rawCells.push(' '); continue; }
+    rawCells.push(c.cell);
     const lbl = c.idx === 0 ? (c.print || (c.kind === 'indicator' ? '·' : '')) : '';
-    word += `<span class="bw kind-${c.kind}" title="${esc((c.group.print || '') + ' ' + (c.note || ''))}">${cellHTML(c.cell, cls, { kind: kindOf(c) })}${labels ? lblTag(c.idx === 0 ? spanOf(list, i) : 1, esc(lbl)) : ''}</span>`;
+    word += `<span class="bw kind-${c.kind}" title="${esc((c.group.print || '') + ' ' + (c.note || ''))}">${cellHTML(c.cell, cls, { kind: kindOf(c), aria: false })}${labels ? lblTag(c.idx === 0 ? spanOf(list, i) : 1, esc(lbl)) : ''}</span>`;
   }
   flush();
-  return `<div class="braille-line">${out}</div>`;
+  const textSummary = parts.map((p) => (p.kind === 'newline' ? ' ' : p.kind === 'space' ? ' ' : p.kind === 'indicator' ? '' : (p.print || ''))).join('').replace(/\s+/g, ' ').trim();
+  const label = labels && textSummary ? `Braille: ${textSummary}` : cellsLabel(rawCells.join('').trim());
+  return `<div class="braille-line" role="img" aria-label="${esc(label)}">${out}</div>`;
 }
 // Colour-coding kind for a translated cell (the number sign belongs with its digits).
 export function kindOf(c) {
@@ -149,8 +156,10 @@ export function kindOf(c) {
 export const cellsK = (str, kind, cls = '') => [...str].map((c) => cellHTML(c, cls, { kind })).join('');
 // Compact row: cells · label · dot numbers · note (a button when it opens a detail sheet).
 export function crowHTML(cells, label, { kind = '', note = '', i = null, added = null, pre = '', ex = '' } = {}) {
-  const tag = 'div';
-  return `<${tag} class="crow${ex ? ' has-ex' : ''}"><span class="cells">${[...cells].map((c) => cellHTML(c, '', { kind, added })).join('')}</span><b>${pre ? `<span class="pre">${esc(pre)}</span>` : ''}${esc(label)}</b>${ex ? '<button type="button" class="ex-tog" aria-expanded="false">Examples</button>' : ''}<span class="cnote">${esc(note)}</span>${ex ? `<div class="crow-ex" hidden>${ex}</div>` : ''}</${tag}>`;
+  const isBtn = i != null && !ex;
+  const tag = isBtn ? 'button' : 'div';
+  const attrs = isBtn ? ` type="button" data-dict="${i}"` : '';
+  return `<${tag}${attrs} class="crow${ex ? ' has-ex' : ''}"><span class="cells">${[...cells].map((c) => cellHTML(c, '', { kind, added })).join('')}</span><b>${pre ? `<span class="pre">${esc(pre)}</span>` : ''}${esc(label)}</b>${ex ? '<button type="button" class="ex-tog" aria-expanded="false">Examples</button>' : ''}<span class="cnote">${esc(note)}</span>${ex ? `<div class="crow-ex" hidden>${ex}</div>` : ''}</${tag}>`;
 }
 // Tables holding any multi-cell symbol collapse to one column sooner, so every row in a section lines up.
 export function markMulti(root = document) {
@@ -171,9 +180,17 @@ export function groupsHTML(spec, cls = 'md', fixedKind = '') {
     return `<span class="bgroup"><span class="mrow">${cellsK(cells, kind, cls)}</span><span class="lbl">${esc(label)}</span></span>`;
   }).join('')}</div>`;
 }
-// ---------- modal sheet ----------
+// ---------- modal sheet & overlay inert state ----------
 export const sheet = $('#sheet');
 export const backdrop = $('#sheetBackdrop');
+const overlays = new Set();
+export const overlayOpen = () => overlays.size > 0;
+export function setOverlayInert(id, on) {
+  if (on) overlays.add(id); else overlays.delete(id);
+  const active = overlays.size > 0;
+  for (const el of [$('header.top'), $('#view'), $('nav.tabbar')]) if (el) el.inert = active;
+  if (active) { pauseClock('overlay'); resetChords(); } else resumeClock('overlay');
+}
 // The sheet is a modal dialog: named by its title, Tab stays inside it, and closing it puts focus back
 // on whatever opened it.
 let sheetOpener = null;
@@ -181,13 +198,13 @@ export function openSheet(html, { title = '' } = {}) {
   if (sheet.hidden) sheetOpener = document.activeElement;
   sheet.innerHTML = `<div class="sheet-head"><h2 id="sheetTitle">${esc(titleCase(title))}</h2><button class="icon-btn close" aria-label="Close">${icon('close', 20)}</button></div><div class="sheet-body">${html}</div>`;
   sheet.setAttribute('aria-labelledby', 'sheetTitle');
-  sheet.hidden = false; backdrop.hidden = false; markMulti(sheet);
+  sheet.hidden = false; backdrop.hidden = false; setOverlayInert('sheet', true); markMulti(sheet);
   sheet.scrollTop = 0;
   $('.close', sheet).onclick = closeSheet;
   $('.close', sheet).focus({ preventScroll: true });
 }
 export function closeSheet() {
-  if (sheet.hidden) return; sheet.hidden = true; backdrop.hidden = true;
+  if (sheet.hidden) return; sheet.hidden = true; backdrop.hidden = true; setOverlayInert('sheet', false);
   const o = sheetOpener; sheetOpener = null;
   if (o && o.isConnected && typeof o.focus === 'function') o.focus({ preventScroll: true });
 }
@@ -210,18 +227,30 @@ document.addEventListener('keydown', (e) => {
 sheet.addEventListener('click', (e) => { if (e.target.closest('a[href^="#"]')) closeSheet(); });
 // ---------- custom drop-down ----------
 export let openDD = null;
+let ddSeq = 0;
 export function closeDD() { if (openDD) { openDD.classList.remove('open'); const b = $('.dd-btn', openDD); if (b) b.setAttribute('aria-expanded', 'false'); openDD = null; } }
 document.addEventListener('click', (e) => { if (openDD && !openDD.contains(e.target)) closeDD(); });
 export function dropdown(el, { label = '', options, value, onChange, plain = false, lead = '', aria = '' }) {
   const cur = options.find((o) => o.value === value);
-  let lastGroup = null;
+  const menuId = `ddm-${++ddSeq}`;
+  const optHTML = (o) => `<button type="button" role="option" aria-selected="${o.value === value}" class="dd-opt ${o.value === value ? 'on' : ''}" data-v="${esc(o.value)}"><span>${esc(o.label)}${o.hint ? `<small>${esc(o.hint)}</small>` : ''}</span>${o.value === value ? icon('check', 18) : ''}</button>`;
+  let menuInner = '';
+  if (options.some((o) => o.group)) {
+    const groups = [];
+    for (const o of options) {
+      const g = o.group || '';
+      if (!groups.length || groups[groups.length - 1][0] !== g) groups.push([g, [o]]);
+      else groups[groups.length - 1][1].push(o);
+    }
+    menuInner = groups.map(([g, opts], gi) => g
+      ? `<div role="group" aria-labelledby="${menuId}-g${gi}"><div class="dd-group" id="${menuId}-g${gi}">${esc(g)}</div>${opts.map(optHTML).join('')}</div>`
+      : opts.map(optHTML).join('')).join('');
+  } else {
+    menuInner = options.map(optHTML).join('');
+  }
   el.classList.add('dd');
-  el.innerHTML = `<button class="dd-btn" type="button" aria-haspopup="listbox" aria-expanded="false"${label && (plain || !cur) ? '' : ` aria-label="${esc([aria || label, cur ? cur.label : ''].filter(Boolean).join(': '))}"`}>${lead ? `<span class="dd-lead">${icon(lead, 18)}</span>` : ''}${plain || (label && !cur) ? `<span class="dd-v">${esc(label)}</span>` : `${label ? `<span class="dd-k">${esc(label)}</span>` : ''}<span class="dd-v">${esc(cur ? cur.label : '…')}</span>`}${icon('chevron', 18)}</button>
-    <div class="dd-menu" role="listbox">${options.map((o) => {
-      const g = o.group && o.group !== lastGroup ? `<div class="dd-group">${esc(o.group)}</div>` : '';
-      lastGroup = o.group || lastGroup;
-      return `${g}<button type="button" role="option" aria-selected="${o.value === value}" class="dd-opt ${o.value === value ? 'on' : ''}" data-v="${esc(o.value)}"><span>${esc(o.label)}${o.hint ? `<small>${esc(o.hint)}</small>` : ''}</span>${o.value === value ? icon('check', 18) : ''}</button>`;
-    }).join('')}</div>`;
+  el.innerHTML = `<button class="dd-btn" type="button" aria-haspopup="listbox" aria-controls="${menuId}" aria-expanded="false"${label && (plain || !cur) ? '' : ` aria-label="${esc([aria || label, cur ? cur.label : ''].filter(Boolean).join(': '))}"`}>${lead ? `<span class="dd-lead">${icon(lead, 18)}</span>` : ''}${plain || (label && !cur) ? `<span class="dd-v">${esc(label)}</span>` : `${label ? `<span class="dd-k">${esc(label)}</span>` : ''}<span class="dd-v">${esc(cur ? cur.label : '…')}</span>`}${icon('chevron', 18)}</button>
+    <div class="dd-menu" id="${menuId}" role="listbox">${menuInner}</div>`;
   $('.dd-btn', el).onclick = (e) => {
     e.stopPropagation();
     const wasOpen = el.classList.contains('open');
@@ -259,7 +288,7 @@ export function dropdown(el, { label = '', options, value, onChange, plain = fal
 }
 // Segmented radio group. Screen readers hear the group's name (RADIO_LABEL) and which option is on;
 // only the chosen button is a Tab stop and the arrow keys move between options (the usual radio pattern).
-export const RADIO_LABEL = { cat: 'Category', color: 'Dot colours', csg: 'Grade', pkg: 'Grade', dotFill: 'Unraised dots', lvl: 'Level', sixKey: 'Physical keyboard', src: 'What to read', swGrade: 'Grade', swSize: 'Size', theme: 'Appearance', trView: 'Show as', wgrade: 'Grade', wlen: 'Word length', speech: 'Spoken feedback', sounds: 'Sounds', haptics: 'Haptics', wsrc: 'What to write', cgrade: 'Grade' };
+export const RADIO_LABEL = { cat: 'Category', color: 'Dot colours', csg: 'Grade', pkg: 'Grade', dotFill: 'Unraised dots', dotNums: 'Dot numbers', lvl: 'Level', sixKey: 'Physical keyboard', src: 'What to read', swGrade: 'Grade', swSize: 'Size', theme: 'Appearance', trView: 'Show as', wgrade: 'Grade', wlen: 'Word length', speech: 'Spoken feedback', sounds: 'Sounds', haptics: 'Haptics', wsrc: 'What to write', cgrade: 'Grade' };
 export const radios = (name, opts, value) => `<div class="seg radios" role="radiogroup" data-seg="${name}"${RADIO_LABEL[name] ? ` aria-label="${RADIO_LABEL[name]}"` : ''}>${opts.map(([v, l]) => { const on = String(v) === String(value); return `<button type="button" role="radio" aria-checked="${on}" tabindex="${on ? 0 : -1}" data-v="${v}" class="${on ? 'on' : ''}">${l}</button>`; }).join('')}</div>`;
 export function bindRadios(root, fn) {
   root.addEventListener('click', (e) => {
@@ -315,6 +344,7 @@ export function openSettings() {
         <p class="set-note mm-state" id="mmState">${S.mmPx ? 'Matched to a ruler on this screen.' : 'Not matched yet: sizes are a guess for this kind of device.'}</p>
       </div>
       <div class="set-row stack"><span>Dot colours</span>${radios('color', [['1', 'Colour-coded'], ['0', 'Uniform']], S.color ? '1' : '0')}</div>
+      <div class="set-row stack"><span>Dot numbers</span>${radios('dotNums', [['0', 'Hidden'], ['1', 'Show 1–6']], S.dotNums ? '1' : '0')}</div>
       <div class="set-row stack"><span>Physical keyboard</span>${radios('sixKey', [['0', 'Letters'], ['1', 'Six-key']], S.sixKey ? '1' : '0')}</div>
       <p class="set-note six-note">Six-key types braille like a Perkins brailler with F D S J K L (dots 1 to 6): hold the keys for one cell together, then let go. Works in Guess, Draw, Write, Type, the games and Braille to text.</p>
     </div>
@@ -339,6 +369,7 @@ export function openSettings() {
   </div>`, { title: 'Settings' });
   bindRadios($('.settings', sheet), (k, v) => {
     if (k === 'color') { setS('color', v === '1'); return; }
+    if (k === 'dotNums') { setS('dotNums', v === '1'); return; }
     if (k === 'sixKey') { setS('sixKey', v === '1'); return; }
     if (k === 'speech') { setS('speech', v === '1'); if (v === '1') speak('Spoken feedback is on'); else stopSpeech(); return; }
     if (k === 'sounds') { setS('sounds', v === '1'); if (v === '1') tone(true); return; }
