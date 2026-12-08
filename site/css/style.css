@@ -907,7 +907,7 @@ body[data-page="practice"] main { padding-bottom: 14px; }
 @media print {
   @page { margin: 12mm; }
   html, body { background: #fff !important; padding: 0 !important; }
-  .top, .tabbar, .pager, .cs-head, .search-ov, .sheet, .sheet-backdrop { display: none !important; }
+  .top, .tabbar, .pager, .cs-head, .search-ov, .sheet, .sheet-backdrop, .skip-link, .upd-bar { display: none !important; }
   main { padding: 0; max-width: none; }
   .cheatsheet { border: 0; padding: 0; background: #fff; }
   .cheatsheet .ctable.narrow, .cheatsheet .ctable.narrow.multi { grid-template-columns: repeat(6, 1fr); column-gap: 10px; }
