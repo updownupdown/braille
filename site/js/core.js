@@ -387,7 +387,7 @@ export function openSettings() {
   // Backup: every dots.* key in one JSON file; restoring replaces what is on this device and reloads.
   $('#bkSave', sheet).onclick = () => {
     const blob = new Blob([JSON.stringify(snapshot(), null, 1)], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `learn-braille-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); const t = new Date(); a.download = `learn-braille-backup-${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}.json`; // local date, not UTC
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     $('#bkSave', sheet).textContent = 'Saved ✓';
   };

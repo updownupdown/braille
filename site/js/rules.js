@@ -70,7 +70,7 @@ export const MISTAKES = {
   ],
   g2short: [
     ['shoulder', 'should', 'Shortforms', 'Shortforms are only used inside a few longer words; shoulder isn’t one of them.'],
-    ['mustard', 'must', 'Shortforms', 'must keeps its shortform only where it means must.'],
+    ['mustang', 'must', 'Shortforms', 'A shortform goes inside a longer word only if the word is on the UEB list. mustard is; mustang isn’t, so spell it m + u + st + a + n + g.'],
     ['friends', 'spell', null, 'Shortforms can take endings: friend + s.'],
     ['quickly', 'spell', null, 'quick keeps its shortform before an ending: quick + ly.'],
   ],

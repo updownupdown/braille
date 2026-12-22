@@ -181,7 +181,7 @@ for (const [p, d] of CONTRACTIONS['Strong contractions'].items) g(p, d);
 for (const [p, d] of CONTRACTIONS['Strong groupsigns'].items) g(p, d, p === 'ing' ? 'notStart' : 'any');
 for (const [p, d] of CONTRACTIONS['Final-letter groupsigns'].items) g(p, d, 'notStart');
 ['one', 'some', 'ever', 'day', 'part', 'time', 'name', 'work', 'there', 'mother', 'father', 'ought', 'through', 'where', 'under', 'know', 'here', 'right',
-  'lord', 'question', 'young', 'character', 'word', 'world', 'spirit', 'many', 'upon'].forEach((w) => {
+  'lord', 'question', 'young', 'character', 'word', 'world', 'spirit', 'many', 'upon', 'had'].forEach((w) => {
   const it = CONTRACTIONS['Initial-letter contractions'].items.find((x) => x[0] === w);
   g(w, it[1]);
 });
@@ -196,17 +196,18 @@ const BLOCK = {
   tournament: ['name'], tournaments: ['name'], ornament: ['name'], ornaments: ['name'], ornamental: ['name'],
   nowhere: ['ow'], wherever: ['where'],
   mishap: ['sh'], mishaps: ['sh'], dishearten: ['sh'], fruity: ['ity'],
-  sword: ['word'], swords: ['word'], theses: ['these'], ethereal: ['there'],
+  theses: ['these'], ethereal: ['there'], theresa: ['there'], parthenon: ['part'], infrared: ['ar'], warthog: ['th'], warthogs: ['th'],
+  altimeter: ['time'], altimeters: ['time'], indonesia: ['one'], indonesian: ['one'], cantonese: ['one'], commonest: ['one'], vietnamese: ['name'],
   enamel: ['name'], enameled: ['name'], enamelled: ['name'], unamended: ['name'],
   somersault: ['some'], somersaults: ['some'], somerset: ['some'],
-  germany: ['many'], romany: ['many'], coney: ['one'], anemone: ['one'], anemones: ['one'],
+  romany: ['many'], coney: ['one'], anemone: ['one'], anemones: ['one'],
 };
 // be-, con- and dis- go only at the start of a word, and only when they make the first syllable.
 const PREFIX = [['dis', fromDots('256')], ['con', fromDots('25')], ['be', fromDots('23')]];
 const VOWEL = /[aeiouy]/;
-const BE_YES = /^(being|bestow|bespoke|bespectacled|besmirch)/;
+const BE_YES = /^(being|bestow|bespoke|bespectacled|besmirch|beatri)/;
 const BE_NOT_RE = /^(benef|benedict|bever|bedouin)/;
-const BE_NOT = new Set(['bedroom', 'bedrooms', 'bedrock', 'beneficial', 'beneficiary', 'benefited', 'benefit', 'benefits', 'beverage', 'beverages', 'bevel', 'bezel', 'beret', 'beryl', 'bevy', 'beluga', 'begonia']);
+const BE_NOT = new Set(['bedroom', 'bedrooms', 'bedrock', 'beneficial', 'beneficiary', 'benefited', 'benefit', 'benefits', 'beverage', 'beverages', 'bevel', 'bezel', 'beret', 'beryl', 'bevy', 'begonia', 'bering', 'belafonte']);
 function prefixOf(s) {
   for (const [p, cell] of PREFIX) {
     if (!s.startsWith(p) || s.length <= p.length) continue;
@@ -234,12 +235,11 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k); // "constructo
 // Patterns for whole families of words: re-act (prefix), south-east and Shang-hai (compounds).
 const BLOCK_RE = [
   [/^(over)?re(act|affirm|appear|assur|assign|assess|align|agent|adjust|awaken|arrang)|^preamble|^deactiv|eaway|pineapple|^(un|over|mid)ea(sy|si|ten|t|st)/, ['ea']],
-  [/^(south|north)east/, ['the', 'ea']], [/t(house|hood|hill|hold|hole|hand|heart|head)/, ['th', 'the']],
+  [/^(south|north)east/, ['the']], [/t(house|hood|hill|hold|hole|hand|heart|head)/, ['th', 'the']],
   [/ssh|^mishandl/, ['sh']], [/^shanghai/, ['gh']], [/^(micr|kil)owa/, ['ow']], [/^(bi|micr|retr|styr|tw|ins)of/, ['of']],
   [/^(takedown|daredevil)/, ['ed']], [/^painstak/, ['st']], [/^(toenail|bottleneck)/, ['en']],
   [/^(centime|multime|sentiment)/, ['time']], [/^ornament/, ['name']], [/^isome/, ['some']],
-  [/^here(s|tic|dit)|(^|atmo|hemi|bio|strato|litho|hydro|iono|tropo)sphere/, ['here']],
-  [/(^|dis)honest|^monet(ar|iz)|^phonet/, ['one']],
+  [/^here(s|tic|dit)/, ['here']], [/^phonet/, ['one']],
 ];
 // Signs that would cut across syllables in these spots: st-o-n-ed, pris-o-n-er, be-l-i-e-v-er, r-e-v-er-se.
 const AVOID = {
@@ -251,6 +251,7 @@ const AVOID = {
   some: (pre, post) => post === 'd', // bl-o-s-s-o-m-ed
   ever: (pre, post) => /[ie]$/.test(pre) || /(^|ir|un|non|pre)r$/.test(pre) && !post.startsWith('en') || /pers$/.test(pre),
   upon: (pre) => pre.endsWith('co'), // cou-pon
+  had: (pre, post) => /^[er]/.test(post), // ha-des, ha-dri-an
 };
 const blockFor = (s) => [...(has(BLOCK, s) ? BLOCK[s] : []), ...BLOCK_RE.filter(([re]) => re.test(s)).flatMap(([, b]) => b)];
 
@@ -283,9 +284,9 @@ function contractRun(s, whole) {
 // Endings that keep a shortform's sign: friends, greatest, received (rcv-d), receivers.
 const SF_END = {
   '': ['s'], great: ['s', 'er', 'est', 'ly', 'ness'], quick: ['s', 'er', 'est', 'ly', 'ness', 'en', 'ie', 'ies'],
-  friend: ['s', 'ed', 'ing', 'ly', 'lier', 'liest', 'lies', 'liness', 'ship', 'ships', 'less'], good: ['s', 'ness', 'ly', 'y', 'ie', 'ies'],
+  friend: ['s', 'ed', 'ing', 'ly', 'lier', 'liest', 'lies', 'liness', 'ship', 'ships', 'less'], good: ['s', 'er', 'ness', 'ly', 'y', 'ie', 'ies'],
   blind: ['s', 'ly', 'ness'], little: ['d', 'r', 'st'], letter: ['s', 'ed', 'ing'], afternoon: ['s'], afterward: ['s'],
-  first: ['ly', 's'], braille: ['d', 'r', 'rs', 's'], paid: [], said: [], must: ['s'], should: [], could: [], would: [], children: [],
+  first: ['ly', 's'], braille: ['d', 'r', 'rs', 's'], paid: [], said: [], must: ['s', 'ard', 'ards'], should: [], could: [], would: [], children: [],
 };
 const SF_END_E = ['d', 'r', 'rs', 's']; // receive, declare, rejoice and the rest
 // Words that can come before a shortform in a compound, and shortforms that start compounds: girlfriend, goodbye.
@@ -293,7 +294,7 @@ const SF_START = {
   un: ['necessary', 'said', 'paid', 'friend'], girl: ['friend'], boy: ['friend'], best: ['friend'], school: ['friend', 'children'],
   grand: ['children'], step: ['children'], god: ['children'], news: ['letter'], under: ['paid'], over: ['paid'], pre: ['paid'],
   re: ['paid'], be: ['friend', 'little'], here: ['about', 'after'], there: ['about', 'after'], where: ['about'],
-  herein: ['after'], round: ['about'], color: ['blind'], colour: ['blind'],
+  herein: ['after'], round: ['about'], deaf: ['blind'], color: ['blind'], colour: ['blind'],
 };
 const SF_COMPOUND = new Set(['after', 'before', 'good', 'great', 'first', 'blind', 'quick', 'letter']);
 function shortformIn(s) {

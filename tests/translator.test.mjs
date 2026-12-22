@@ -66,14 +66,21 @@ test('UEB lower-sign rules, slashes, apostrophes, shortforms and exceptions', ()
   assert.equal(tx('unfriendly'), '⠥⠝⠋⠗⠇⠽');
   assert.equal(tx('brailler'), '⠃⠗⠇⠗');
   assert.equal(tx('befriended'), '⠆⠋⠗⠫');
-  assert.equal(tx('sword'), '⠎⠺⠕⠗⠙');
-  assert.equal(tx('atmosphere'), '⠁⠞⠍⠕⠎⠏⠓⠻⠑');
-  assert.equal(tx('honest'), '⠓⠕⠝⠑⠌');
-  assert.equal(tx('southeast'), '⠎⠳⠹⠑⠁⠌');
+  assert.equal(tx('sword'), '⠎⠘⠺');
+  assert.equal(tx('atmosphere'), '⠁⠞⠍⠕⠎⠏⠐⠓');
+  assert.equal(tx('honest'), '⠓⠐⠕⠌');
+  assert.equal(tx('southeast'), '⠎⠳⠹⠂⠌');
   assert.equal(tx('uneasy'), '⠥⠝⠑⠁⠎⠽');
   assert.equal(tx('enamel'), '⠢⠁⠍⠑⠇');
   assert.equal(tx('somersault'), '⠎⠕⠍⠻⠎⠁⠥⠇⠞');
-  assert.equal(tx('germany'), '⠛⠻⠍⠁⠝⠽');
+  assert.equal(tx('germany'), '⠛⠻⠸⠍');
+  assert.equal(tx('warthog'), '⠺⠜⠞⠓⠕⠛');
+  assert.equal(tx('parthenon'), '⠏⠜⠮⠝⠕⠝');
+  assert.equal(tx('infrared'), '⠔⠋⠗⠁⠗⠫');
+  assert.equal(tx('mustard'), '⠍⠌⠜⠙');
+  assert.equal(tx('deafblind'), '⠙⠂⠋⠃⠇');
+  assert.equal(tx('haddock'), '⠸⠓⠙⠕⠉⠅');
+  assert.equal(tx('hades'), '⠓⠁⠙⠑⠎');
 });
 
 test('UEB punctuation, fractions, capitals passages and foreign normalization', () => {
