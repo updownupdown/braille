@@ -35,6 +35,7 @@ Run locally with any static server, e.g. `python3 -m http.server -d site`.
 Every pull request and every push to main runs `.github/workflows/pages.yml`:
 
 - `node --test tests/translator.test.mjs` checks every Grade 2 example in `js/g2examples.js` against the translator.
+- `node --test tests/content.test.mjs` (needs liblouis: `apt-get install liblouis-bin liblouis-data`) checks every word and line the app shows in braille against liblouis UEB Grade 1 and 2. A deliberate difference goes in its `KNOWN` list with the reason.
 - `node tests/smoke.mjs` (needs `npm install --no-save playwright`) opens every route at phone and laptop sizes and fails on any page error or sideways scroll. Add new routes to its `ROUTES` list.
 
 Pushes to main deploy only when both pass. There are no cache version numbers to bump: the service worker fetches the app's files network-first (cached copy offline), and the deploy stamps `site/version.json` so an open app can show an "Updated · Reload" bar.
